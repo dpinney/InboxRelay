@@ -123,6 +123,8 @@ final class ArchiveFastmailTests: XCTestCase {
             let client = try await Fixture(mode, item).connect()
             guard case .ambiguous = await client.store(item) else { return XCTFail("Expected reconciliation") }
         }
+        let rejected = try await Fixture(.invalidEmail, item).connect()
+        guard case .requiresReview = await rejected.store(item) else { return XCTFail("Expected a held item") }
         let duplicate = try await Fixture(.duplicate, item).connect()
         guard case .confirmed = await duplicate.store(item) else { return XCTFail("Missing duplicate") }
     }
@@ -131,7 +133,7 @@ final class ArchiveFastmailTests: XCTestCase {
 private enum Mode {
     case normal, unsafeUpload, readOnly, noSent, badRights, unauthorized, match, fuzzy, incompleteSearch
     case wrongAccount, uploadTimeout, wrongBlob, quota, importTimeout, wrongTag, duplicate, duplicateMismatch
-    case duplicateUnverified
+    case duplicateUnverified, invalidEmail
 }
 
 /// Every HTTP request is intercepted in memory. No login, server or file credentials.
@@ -227,6 +229,7 @@ private actor Fixture {
             case .wrongTag: tag = "unrelated"
             case .duplicate, .duplicateMismatch, .duplicateUnverified:
                 payload["notCreated"] = ["copy": ["type": "alreadyExists", "existingId": "one"]]
+            case .invalidEmail: payload["notCreated"] = ["copy": ["type": "invalidEmail"]]
             case .quota: payload["notCreated"] = ["copy": ["type": "overQuota"]]
             default: payload["created"] = ["copy": ["id": "new"]]
             }

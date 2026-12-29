@@ -162,6 +162,7 @@ public struct ArchiveWorker: Sendable {
                     try await ledger.finish(claim, outcome)
                     switch outcome {
                     case .confirmed: report.imported += 1
+                    case .requiresReview: continue
                     case .ambiguous, .failedBeforeWrite:
                         report.destinationFailed = true
                         break pages

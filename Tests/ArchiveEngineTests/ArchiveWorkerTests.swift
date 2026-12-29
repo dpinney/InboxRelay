@@ -49,6 +49,7 @@ final class ArchiveWorkerTests: XCTestCase {
         let second = ArchiveItem(accountID: "account", record: row("two"))
         let other = ArchiveItem(accountID: "another", record: row("one"))
         XCTAssertEqual(first.event, again.event)
+        XCTAssertEqual(first.event.messageID, "<message.27ae057d-ddcb-8064-af4f-6a4d00364a31@inboxrelay.invalid>")
         XCTAssertNotEqual(first.event, second.event)
         XCTAssertEqual(first.threadID, second.threadID)
         XCTAssertNotEqual(first.threadID, other.threadID)
@@ -85,5 +86,81 @@ final class ArchiveWorkerTests: XCTestCase {
         XCTAssertEqual(replay.totals?.archived, 4)
         let count = await destination.attempts()
         XCTAssertEqual(count, 4)
+    }
+}
+
+extension ArchiveWorkerTests {
+    private func one() -> ArchiveWorker {
+        let single = row("one")
+        return ArchiveWorker { _, _, _, _, _ in HistoryPage(records: [single], next: nil, skipped: 0) }
+    }
+
+    func testWrongDestinationCannotEvenCreateAnArchive() async throws {
+        let root = temporary()
+        do {
+            _ = try await one().run(plan, root: root, expectedAccount: "another", destination: Destination())
+            XCTFail("Writer account changed")
+        } catch ArchiveWorker.Failure.wrongAccount {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    func testNoBlindRetryOfAnUncertainSubmission() async throws {
+        let root = temporary()
+        let destination = Destination()
+        await destination.respond(.ambiguous)
+        let worker = one()
+        let initial = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        let lost = try XCTUnwrap(initial.review.first)
+        await destination.respond(.confirmed)
+        let followUp = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertEqual(followUp.review, [lost])
+        let before = await destination.attempts()
+        XCTAssertEqual(before, 1)
+        try await ArchiveWorker.retryAfterReview(lost, root: root, account: "account")
+        // The user checked, but the original appears during the last preflight.
+        await destination.accept(lost)
+        let retried = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertEqual(retried.matched, 1)
+        XCTAssertTrue(retried.review.isEmpty)
+        let after = await destination.attempts()
+        XCTAssertEqual(after, 1)
+    }
+
+    func testOfflinePreflightAndRefusedUploadAreRetryable() async throws {
+        let root = temporary()
+        let destination = Destination()
+        let worker = one()
+        await destination.setOffline(true)
+        let offline = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertTrue(offline.destinationFailed)
+        XCTAssertEqual(offline.totals?.queued, 1)
+        let attempts = await destination.attempts()
+        XCTAssertEqual(attempts, 0)
+        await destination.setOffline(false)
+        await destination.respond(.failedBeforeWrite)
+        let refused = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertEqual(refused.totals?.queued, 1)
+        XCTAssertEqual(refused.totals?.uncertain, 0)
+        await destination.respond(.confirmed)
+        let recovered = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertEqual(recovered.totals?.queued, 0)
+        XCTAssertEqual(recovered.totals?.archived, 1)
+    }
+
+    func testUnavailableStoreDoesNotHideOtherSources() async throws {
+        let item = row("one")
+        let worker = ArchiveWorker { kind, _, _, _, _ in
+            switch kind {
+            case .call: throw CocoaError(.fileReadNoPermission)
+            case .message: return HistoryPage(records: [item], next: nil, skipped: 0)
+            case .voicemail: return HistoryPage(records: [], next: 0, skipped: 0)
+            }
+        }
+        let selected = ArchivePlan(inputs: [.message: store, .call: store, .voicemail: store], since: time)
+        let result = try await worker.preview(selected)
+        XCTAssertFalse(result.complete)
+        XCTAssertEqual(result.sources[.message]?.total, 1)
+        XCTAssertTrue(result.sources[.call]?.unavailable == true)
+        XCTAssertTrue(result.sources[.voicemail]?.unavailable == true)
     }
 }

@@ -127,7 +127,12 @@ public struct FastmailArchive: ArchiveDestination {
                 else { return .ambiguous }
                 return .confirmed
             }
-            // A specific SetError is an explicit refusal of this one copy.
+            // A permanent problem with this copy must not block every later
+            // event. Park it for review. Account-wide issues such as quota
+            // exhaustion remain queued for an automatic retry.
+            if ["invalidEmail", "tooManyKeywords", "tooManyMailboxes", "tooLarge"].contains(refusal.type) {
+                return .requiresReview
+            }
             return .failedBeforeWrite
         } catch Failure.token { return .failedBeforeWrite }
           catch Failure.rateLimit { return .failedBeforeWrite }

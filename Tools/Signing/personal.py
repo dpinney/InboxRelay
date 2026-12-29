@@ -214,6 +214,17 @@ def test():
                 "Wrong target profile or bundle ID.")
     with tempfile.TemporaryDirectory() as temporary:
         src, sealed, result = [Path(temporary) / name for name in ("sample", "sealed", "result")]
+        # Check the entitlement extraction command against an ad hoc local
+        # executable before it is used with an owner's identity. No Apple login.
+        tool = Path(temporary) / "sample-tool"
+        sample_ent = Path(temporary) / "sample.plist"
+        group = team + "." + base + ".shared"
+        sample_ent.write_bytes(plistlib.dumps({"keychain-access-groups": [group]}))
+        run("xcrun", "swiftc", "Tools/Signing/Artifact.swift", "-o", tool)
+        run("codesign", "--force", "--sign", "-", "--entitlements", sample_ent, tool)
+        run("codesign", "--verify", "--strict", tool)
+        require(entitlements(tool)["keychain-access-groups"] == [group], "Signed group mismatch.")
+        print("Ad hoc signature and entitlement extraction verified.", flush=True)
         src.write_bytes(secrets.token_bytes(4096))
         key = secrets.token_bytes(32)
         transform("seal", src, sealed, key, "test")
@@ -251,6 +262,10 @@ def signing_keychain(folder, identity, password):
         run("security", "delete-keychain", keychain)
 
 
+def entitlements(target):
+    return plistlib.loads(run("codesign", "--display", "--entitlements", "-", "--xml", target))
+
+
 def verify(app, platform):
     # Require the same mailbox group on host and extension, plus the archive group only
     # on the Mac host. Check the actual code signatures, including after unpacking.
@@ -261,7 +276,7 @@ def verify(app, platform):
         run("codesign", "--verify", "--strict", target)
         profile = "Contents/embedded.provisionprofile" if platform == "Mac" else "embedded.mobileprovision"
         require((target / profile).is_file(), f"Missing {platform} profile.")
-        ent = plistlib.loads(run("codesign", "--display", "--entitlements", "-", "--xml", target))
+        ent = entitlements(target)
         groups = ent["keychain-access-groups"]
         team = ent["com.apple.developer.team-identifier"]
         kvs = ent["com.apple.developer.ubiquity-kvstore-identifier"]

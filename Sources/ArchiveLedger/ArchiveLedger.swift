@@ -34,6 +34,8 @@ public actor ArchiveLedger {
         case failedBeforeWrite
         /// Includes a timeout after submission or a response that could not be verified.
         case ambiguous
+        /// Explicit permanent rejection of one item. Avoid automatic replays.
+        case requiresReview
     }
 
     public enum Reconciliation: Sendable {
@@ -105,7 +107,7 @@ public actor ArchiveLedger {
         switch outcome {
         case .confirmed: try transition(claim, from: "writing", to: "archived")
         case .failedBeforeWrite: try transition(claim, from: "writing", to: "queued")
-        case .ambiguous: try transition(claim, from: "writing", to: "reconcile")
+        case .ambiguous, .requiresReview: try transition(claim, from: "writing", to: "reconcile")
         }
     }
 

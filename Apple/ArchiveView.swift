@@ -92,7 +92,7 @@ struct ArchiveView: View {
                 }
                 Text("All runs for this account. Unscanned history is excluded.").font(.caption).foregroundStyle(.secondary)
                 if !result.review.isEmpty {
-                    DisclosureGroup("Check uncertain copies") {
+                    DisclosureGroup("Check unconfirmed copies") {
                         ForEach(result.review, id: \.self) { event in
                             VStack(alignment: .leading) {
                                 Text(event.messageID).font(.caption.monospaced()).textSelection(.enabled)

@@ -228,6 +228,8 @@ final class ArchiveController: ObservableObject {
                 note = "Fastmail didn’t confirm this batch. Check the write token and connection. The next check retries safe items."
             } else if result.sources.values.contains(where: { $0.unavailable }) {
                 note = "A source could not be read. Check its macOS privacy permission and file selection."
+            } else if !result.review.isEmpty {
+                note = "Review unconfirmed copies. A failed or interrupted import needs verification before retrying."
             } else if result.sources.values.contains(where: { $0.limited }) {
                 note = "Catching up. The next batch runs automatically."
             } else if let queued = result.totals?.queued, queued > 0 {
