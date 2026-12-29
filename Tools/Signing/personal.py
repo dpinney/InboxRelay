@@ -66,10 +66,12 @@ def configure():
         base = "app.inboxrelay.personal" + team.lower()
         with CONFIG.open("x") as file:
             file.write(f"DEVELOPMENT_TEAM = {team}\nRELAY_BASE_ID = {base}\n")
-    print("Run InboxRelayPhone and InboxRelayMac on your devices with automatic signing.")
-    print("Then create development profiles for the following identifiers.")
+    print("GitHub builds both apps and widgets. You can skip building them on your Mac.")
+    print("Register your Mac and iPhone at https://developer.apple.com/account/resources/devices/list")
+    print("Use these four explicit App IDs for the development profiles.")
     for target, suffix in TARGETS.items():
         print(f"  InboxRelay{target}  {base}{suffix}")
+    print(f"Finish setup at https://github.com/{REPO}/blob/main/Docs/Signing.md")
 
 
 def parse_profiles(raw):
@@ -357,9 +359,14 @@ def build():
     values = signing_input(env)
     if values is None:
         message = "Unsigned build only. Signing is waiting for the INBOXRELAY_SIGNING environment secret."
-        print(message)
+        print("::notice title=Apple signing skipped::" + message)
         with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
+            print("## Apple signing skipped\n", file=summary)
             print(message, file=summary)
+            print("\nBoth widget bundles require Apple signing before installation. "
+                  "The standalone Mac app has no widget. "
+                  f"[Set up signing on GitHub](https://github.com/{REPO}/blob/main/Docs/Signing.md).",
+                  file=summary)
         return
     # No subprocess inherits the signing secret.
     output = Path(env["RUNNER_TEMP"])

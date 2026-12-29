@@ -33,6 +33,10 @@ The two time stamps are independent. A dash means unavailable. A partial result 
 
 ## Install a personal build
 
+For **GitHub builds**, follow [signing and installation](Docs/Signing.md), then go straight to [setting up the widgets](#set-up-the-widgets). Steps 1–3 below are only for building locally.
+
+### Optional local build
+
 Use Xcode with support for your phone, a paid Apple Developer team, iOS 17 or newer and macOS 14 or newer. Use the same iCloud account on both devices for reminder sync. No personal account credentials belong in the checkout.
 
 1. Download or clone this repository. Create a file named `Config/Local.xcconfig` next to `Signing.xcconfig`. The repository ignores this local override. Replace both example values.
@@ -44,10 +48,13 @@ Use Xcode with support for your phone, a paid Apple Developer team, iOS 17 or ne
 
 2. Open `InboxRelay.xcodeproj`. Sign in under Xcode settings. Use automatic signing and the same development team for all four targets. The project defines the shared Keychain group and iCloud key-value store. If automatic signing reports a capability error, check provisioning for all four identifiers. The iPhone app uses the base identifier, the other targets add `.widget`, `.mac` and `.mac.widget`.
 3. Run **InboxRelayMac** on My Mac and **InboxRelayPhone** on the paired iPhone. Enable Developer Mode on the phone if prompted. Personal development builds must be renewed before their provisioning profiles expire.
-4. On each device, enter a [Fastmail API token](https://app.fastmail.com/settings/security) with JMAP, read-only access and Email selected. Prefer separate tokens. The app verifies the token before saving it in the local Keychain shared with its widget. A read-only Email credential can read mail, so keep it private. The widget connection only requests totals. Use a separate write token for the optional Mac archive.
-5. On the Mac, open **Choose MailData** and select the MailData folder in the active version of the Apple Mail library, typically `~/Library/Mail/V…/MailData`. In the file picker use Shift-Command-G to go to `~/Library/Mail`. Allow access only to the needed data where macOS offers that choice. Compare the count with Mail’s own Remind Me view before relying on it.
-6. To share that reading, turn on **Share count, time and completeness through iCloud** on one Mac. The Mac app reads every ten minutes while running. It remains in the menu bar when its window closes. If the Mac sleeps, the phone can still update Fastmail independently. iCloud delivery is asynchronous.
-7. Open the widget gallery on each device, search for **InboxRelay** and add the medium widget. Use the refresh button in the app for a manual check.
+
+### Set up the widgets
+
+1. On each device, enter a [Fastmail API token](https://app.fastmail.com/settings/security) with JMAP, read-only access and Email selected. Prefer separate tokens. The app verifies the token before saving it in the local Keychain shared with its widget. A read-only Email credential can read mail, so keep it private. The widget connection only requests totals. Use a separate write token for the optional Mac archive.
+2. On the Mac, open **Choose MailData** and select the MailData folder in the active version of the Apple Mail library, typically `~/Library/Mail/V…/MailData`. In the file picker use Shift-Command-G to go to `~/Library/Mail`. Allow access only to the needed data where macOS offers that choice. Compare the count with Mail’s own Remind Me view before relying on it.
+3. To share that reading, turn on **Share count, time and completeness through iCloud** on one Mac. The Mac app reads every ten minutes while running. It remains in the menu bar when its window closes. If the Mac sleeps, the phone can still update Fastmail independently. iCloud delivery is asynchronous.
+4. Open the widget gallery on each device, search for **InboxRelay** and add the medium widget. Use the refresh button in the app for a manual check.
 
 ### Opening Apple Mail
 

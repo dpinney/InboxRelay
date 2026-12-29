@@ -1,20 +1,25 @@
 # Automatic signing on GitHub
 
-One **INBOXRELAY_SIGNING** environment secret enables Apple development builds on GitHub’s Mac runners. After tests and both Release builds pass, the [Swift workflow](../.github/workflows/swift.yml) signs the Mac and iPhone apps and their widgets on an owner push to `main`. Pull requests never run the signing job. You can also [run Swift manually](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml) on `main`.
+**GitHub compiles both apps and their widgets on every push to main. You can skip the local app build.** A green check means the build passed. For a device-ready build, look for the encrypted **personal-1** artifact in [Actions](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml). The standalone Mac ZIP leaves out the widget.
+
+One **INBOXRELAY_SIGNING** environment secret enables Apple development signing on GitHub’s Mac runners. After tests and both Release builds pass, the [Swift workflow](../.github/workflows/swift.yml) signs the Mac and iPhone apps and their widgets on an owner push to `main`. Pull requests never run the signing job. After adding the secret you can also [run Swift manually](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml) on `main`.
 
 You can set this up in your browser without GitHub CLI. Keep your Apple login, Fastmail tokens and App Store Connect keys out of GitHub. Never share the generated bundle in chat, issues, screenshots or source files.
 
-## 1. Register the devices once
+## 1. Register the devices and App IDs once
 
 If you already ran `configure`, **keep your existing settings**. From the InboxRelay directory, update your checkout with `git pull --ff-only`. If you need a new copy, run `git clone https://github.com/dpinney/InboxRelay.git` and then `cd InboxRelay`.
 
-Use a paid [Apple Developer Program membership](https://developer.apple.com/programs/enroll/) and Xcode on your Mac. Sign in to Xcode and run this command.
+Use a paid [Apple Developer Program membership](https://developer.apple.com/programs/enroll/). Keep Xcode installed on the setup Mac for its signing and device tools. To print the four bundle IDs, run this command in the checkout.
 
 ```sh
-python3 Tools/Signing/personal.py configure && open InboxRelay.xcodeproj
+python3 Tools/Signing/personal.py configure
 ```
 
-If prompted, enter just the ten-character [Team ID](https://developer.apple.com/account/#/membership). The script keeps your identifiers in the ignored `Config/Local.xcconfig` and prints the four App IDs. With automatic signing enabled and your paid team selected for all targets, run **InboxRelayMac → My Mac** with ⌘R. Connect and unlock your iPhone, pair it, then run **InboxRelayPhone → your iPhone**. Enable Developer Mode if prompted. You can use these local builds immediately.
+If prompted, enter just the ten-character [Team ID](https://developer.apple.com/account/#/membership). The script keeps your identifiers in the ignored `Config/Local.xcconfig`. It does not register anything with Apple.
+
+1. In [Apple Developer → Devices](https://developer.apple.com/account/resources/devices/list), [register](https://developer.apple.com/help/account/devices/register-a-single-device) your iPhone and Mac if missing. On Apple silicon, use the **Provisioning UDID** in System Information → Hardware. For the iPhone, connect it to the Mac, select it in Finder and click the serial number to reveal the UDID.
+2. In [Identifiers](https://developer.apple.com/account/resources/identifiers/list), [register each missing explicit App ID](https://developer.apple.com/help/account/identifiers/register-an-app-id) using the corresponding bundle ID printed above. Enable iCloud Key-Value Storage for all four. Reuse existing matching IDs and device registrations.
 
 ## 2. Gather one development identity and four profiles
 
@@ -24,7 +29,7 @@ Create a private folder outside the checkout and off shared drives.
 mkdir -p -m 700 ~/InboxRelaySigning
 ```
 
-1. In **Xcode → Settings → Accounts**, select your team, open **Manage Certificates**, Control-click the Apple Development identity and export one password-protected `.p12` to that folder. This file includes a private key. Prefer a dedicated development identity and use a strong, unique export password.
+1. In **Xcode → Settings → Apple Accounts**, sign in, select your team and open **Manage Certificates**. If needed, use **+ → Apple Development** to create an identity. Control-click the Apple Development identity and export one password-protected `.p12` to that folder. This file includes a private key. Prefer a dedicated development identity and use a strong, unique export password.
 2. In [Apple Developer → Profiles](https://developer.apple.com/account/resources/profiles/list), use **+** to [create and download](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/) four development profiles. Select the exact App IDs from step 1, the same exported certificate and your registered device. Place the files alongside the `.p12`. File names don’t matter.
 
 | App ID | Development profile | Device |
@@ -62,7 +67,7 @@ python3 Tools/Signing/personal.py install ~/Downloads/personal-1.zip "My iPhone"
 
 Use the downloaded file’s actual path. If Safari unzipped the download, use the enclosed `InboxRelay.sealed` file. With an authenticated GitHub CLI you can instead run `python3 Tools/Signing/personal.py fetch RUN_ID "My iPhone"` with the numeric run ID from the URL.
 
-The helper authenticates the encrypted download against its repository, run, attempt and commit, verifies all signatures and entitlements, and opens the output folder in Finder. The optional device name installs the phone build. Quit InboxRelay on the Mac, replace **InboxRelayMac.app** in Applications and reopen it. Keep the same bundle IDs and team when updating. See [widget setup](../README.md#install-a-personal-build) and [archive setup](Archive.md).
+The helper authenticates the encrypted download against its repository, run, attempt and commit, verifies all signatures and entitlements, and opens the output folder in Finder. The optional device name installs the phone build. Quit InboxRelay on the Mac, replace **InboxRelayMac.app** in Applications and reopen it. Keep the same bundle IDs and team when updating. See [widget setup](../README.md#set-up-the-widgets) and [archive setup](Archive.md).
 
 ## Trust and renewal
 

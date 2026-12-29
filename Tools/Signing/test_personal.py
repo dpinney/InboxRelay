@@ -52,7 +52,10 @@ class SigningTests(unittest.TestCase):
         self.env[signer.SECRET] = ""
         with patch.dict(os.environ, self.env, clear=True), redirect_stdout(StringIO()):
             signer.build()
-        self.assertIn("Unsigned build only", (self.folder / "summary").read_text())
+        summary = (self.folder / "summary").read_text()
+        self.assertIn("Unsigned build only", summary)
+        self.assertIn("Apple signing skipped", summary)
+        self.assertIn("Docs/Signing.md", summary)
         self.assertFalse((self.folder / "outputs").exists())
         self.assertFalse((self.folder / signer.OUTPUT).exists())
         with self.assertRaises(SystemExit):
@@ -67,7 +70,8 @@ class SigningTests(unittest.TestCase):
 
     def test_configure_keeps_existing_identity(self):
         path = self.folder / "Local.xcconfig"
-        with patch.object(signer, "CONFIG", path), redirect_stdout(StringIO()):
+        output = StringIO()
+        with patch.object(signer, "CONFIG", path), redirect_stdout(output):
             with patch("builtins.input", return_value="python3 tools"), self.assertRaises(SystemExit):
                 signer.configure()
             self.assertFalse(path.exists())
@@ -76,6 +80,9 @@ class SigningTests(unittest.TestCase):
             first = path.read_bytes()
             signer.configure()
             self.assertEqual(path.read_bytes(), first)
+        self.assertIn("GitHub builds both apps", output.getvalue())
+        for suffix in signer.TARGETS.values():
+            self.assertIn(f"app.inboxrelay.personalteam123456{suffix}\n", output.getvalue())
 
     def test_single_secret_and_mac_only_copy_no_cli_required(self):
         source = self.folder / "certs"
