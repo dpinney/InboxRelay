@@ -13,3 +13,4 @@ DerivedData/
 *.pem
 Local.xcconfig
 *.xcarchive
+/MailCard.png
