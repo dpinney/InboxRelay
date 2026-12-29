@@ -69,6 +69,11 @@ def build_diagnostic(output):
               or "errsec" in line or "unable to build chain" in line]
     report = "\n".join(issues)
     labels = [label for pattern, label in failures.items() if pattern in report]
+    for target in TARGETS:
+        if "in target 'inboxrelay" + target.lower() + "'" in report:
+            labels.append(target)
+    if "$(relay_" in report or "$(target_name)" in report:
+        labels.append("Unresolved profile setting")
     if not labels and "provisioning profile" in report:
         labels.append("Provisioning profile error")
     stages = ("CodeSign", "ProcessProductPackaging", "ValidateEmbeddedBinary",
@@ -272,13 +277,25 @@ def setup(folder, copy=False):
     print(f"Build now or wait for the next main push. https://github.com/{repo}/actions/workflows/swift.yml")
 
 
-def settings(base, team, matched):
-    return ["RELAY_BASE_ID=" + base, "DEVELOPMENT_TEAM=" + team,
-            "CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=Apple Development",
-            "PROVISIONING_PROFILE_SPECIFIER=$(RELAY_$(TARGET_NAME))"] + [
-                f"RELAY_InboxRelay{target}=" + str(uuid.UUID(profile["UUID"])).upper()
-                for target, (profile, _) in matched.items()
-            ]
+def profile_uuid(profile):
+    # Xcode uses the exact spelling supplied in the profile.
+    value = profile["UUID"]
+    require(str(uuid.UUID(value)) == value.lower(), "Unexpected profile UUID format.")
+    return value
+
+
+def settings(base, team, matched, by_name=True):
+    # Release targets have separate specifiers. A single global specifier
+    # can override the widget when signing an app and extension together.
+    flags = ["RELAY_BASE_ID=" + base, "DEVELOPMENT_TEAM=" + team,
+             "CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=Apple Development"]
+    for target, (profile, _) in matched.items():
+        value = profile_uuid(profile)
+        name = profile.get("Name", "")
+        if by_name and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._():-]{0,180}", name):
+            value = name
+        flags.append(f"RELAY_InboxRelay{target}={value}")
+    return flags
 
 
 def transform(operation, src, dest, key, context):
@@ -291,10 +308,10 @@ def context(repo, run_id, attempt, sha):
 
 
 def test():
-    sample = {target: ({"UUID": str(uuid.uuid4()).upper()}, b"") for target in TARGETS}
+    sample = {target: ({"UUID": str(uuid.uuid4()), "Name": "Development " + target}, b"") for target in TARGETS}
     base, team = "example.personal.relay", "TEST123456"
     flags = settings(base, team, sample)
-    require(all(f"RELAY_InboxRelay{k}={p['UUID']}" in flags for k, (p, _) in sample.items()),
+    require(all(f"RELAY_InboxRelay{k}={p['Name']}" in flags for k, (p, _) in sample.items()),
             "Invalid target mappings.")
     if sys.platform != "darwin":
         print("Target mappings checked. Xcode and CryptoKit checks require macOS.")
@@ -309,7 +326,7 @@ def test():
                               "-showBuildSettings", "-json", *flags))
         values = next(row["buildSettings"] for row in rows if row["target"] == name)
         require(values["PRODUCT_BUNDLE_IDENTIFIER"] == base + suffix and
-                values["PROVISIONING_PROFILE_SPECIFIER"] == sample[target][0]["UUID"],
+                values["PROVISIONING_PROFILE_SPECIFIER"] == sample[target][0]["Name"],
                 "Wrong target profile or bundle ID.")
     with tempfile.TemporaryDirectory() as temporary:
         src, sealed, result = [Path(temporary) / name for name in ("sample", "sealed", "result")]
@@ -371,7 +388,7 @@ def entitlements(target):
     return plistlib.loads(run("codesign", "--display", "--entitlements", "-", "--xml", target))
 
 
-def verify(app, platform):
+def verify(app, platform, matched=None):
     # Require the same mailbox group on host and extension, plus the archive group only
     # on the Mac host. Check the actual code signatures, including after unpacking.
     shared = None
@@ -381,6 +398,9 @@ def verify(app, platform):
         run("codesign", "--verify", "--strict", target)
         profile = "Contents/embedded.provisionprofile" if platform == "Mac" else "embedded.mobileprovision"
         require((target / profile).is_file(), f"Missing {platform} profile.")
+        if matched is not None:
+            expected_profile = matched[platform + ("Widget" if target == widget else "")][1]
+            require((target / profile).read_bytes() == expected_profile, "Wrong profile embedded by Xcode.")
         ent = entitlements(target)
         groups = ent["keychain-access-groups"]
         team = ent["com.apple.developer.team-identifier"]
@@ -440,19 +460,23 @@ def build():
             file.write_bytes(content)
             sources.append(file)
         base, team, matched = parse_profiles(sources)
-        flags = settings(base, team, matched)
-        location = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles"
-        location.mkdir(parents=True, exist_ok=True)
+        locations = [Path.home() / "Library" / parent / "Provisioning Profiles"
+                     for parent in ("Developer/Xcode/UserData", "MobileDevice")]
         installed = []
         package = folder / "InboxRelay"
         package.mkdir()
         try:
             for name, (profile, content) in matched.items():
                 suffix = ".mobileprovision" if name.startswith("Phone") else ".provisionprofile"
-                file = location / (str(uuid.UUID(profile["UUID"])).upper() + suffix)
-                with file.open("xb") as handle:
-                    installed.append(file)
-                    handle.write(content)
+                supported = profile.get("Platform", [])
+                platforms = {"iOS"} if name.startswith("Phone") else {"OSX", "macOS"}
+                require(not supported or platforms.intersection(supported), f"Wrong profile platform for {name}.")
+                for location in locations:
+                    location.mkdir(parents=True, exist_ok=True)
+                    file = location / (profile_uuid(profile) + suffix)
+                    with file.open("xb") as handle:
+                        installed.append(file)
+                        handle.write(content)
             print("Importing the development identity", flush=True)
             with signing_keychain(folder, identity, password):
                 stores = set()
@@ -460,13 +484,21 @@ def build():
                     print(f"Building signed {platform} app and widget", flush=True)
                     name = "InboxRelay" + platform
                     derived = folder / ("Derived" + platform)
-                    run("xcodebuild", "-project", "InboxRelay.xcodeproj", "-scheme", name,
-                        "-destination", "generic/platform=" + sdk, "-configuration", "Release",
-                        "-derivedDataPath", derived, *flags, "CURRENT_PROJECT_VERSION=" + env["GITHUB_RUN_NUMBER"],
-                        "build")
+                    for by_name in (True, False):
+                        flags = settings(base, team, matched, by_name=by_name)
+                        try:
+                            run("xcodebuild", "-project", "InboxRelay.xcodeproj", "-scheme", name,
+                                "-destination", "generic/platform=" + sdk, "-configuration", "Release",
+                                "-derivedDataPath", derived, *flags, "CURRENT_PROJECT_VERSION=" + env["GITHUB_RUN_NUMBER"],
+                                "build")
+                            break
+                        except SystemExit as error:
+                            if not by_name or "No matching profile" not in str(error):
+                                raise
+                            print("Profile name lookup failed. Retrying with original UUIDs.", flush=True)
                     bundle = name + ".app"
                     run("ditto", derived / "Build/Products" / directory / bundle, package / bundle)
-                    stores.add(verify(package / bundle, platform))
+                    stores.add(verify(package / bundle, platform, matched))
                 require(stores == {team + "." + base}, "Check iCloud configuration on both platforms.")
         finally:
             for file in installed:

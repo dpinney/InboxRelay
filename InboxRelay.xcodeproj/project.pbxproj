@@ -329,6 +329,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Mac.plist;
+				PROVISIONING_PROFILE_SPECIFIER = "$(RELAY_InboxRelayMac)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -449,6 +450,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/MacWidget.plist;
+				PROVISIONING_PROFILE_SPECIFIER = "$(RELAY_InboxRelayMacWidget)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -618,6 +620,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Phone.plist;
+				PROVISIONING_PROFILE_SPECIFIER = "$(RELAY_InboxRelayPhone)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -739,6 +742,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/PhoneWidget.plist;
+				PROVISIONING_PROFILE_SPECIFIER = "$(RELAY_InboxRelayPhoneWidget)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

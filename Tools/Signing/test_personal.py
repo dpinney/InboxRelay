@@ -125,14 +125,28 @@ class SigningTests(unittest.TestCase):
             self.assertNotIn(value.decode(), output.getvalue())
             self.assertNotIn("synthetic-export", output.getvalue())
 
+    def test_profile_selection_and_exact_uuid(self):
+        ident = "12345678-1234-abcd-ABCD-123456789abc"
+        matched = {"Mac": ({"UUID": ident, "Name": "$(inherited)"}, b"")}
+        self.assertIn("RELAY_InboxRelayMac=" + ident, signer.settings("base", "team", matched))
+        with self.assertRaises(SystemExit):
+            signer.profile_uuid({"UUID": "{" + ident + "}"})
+
     def test_runner_stages_and_validates_encrypted_download(self):
-        profiles = {name: ({"UUID": str(uuid.uuid4())}, b"fixture") for name in signer.TARGETS}
+        profiles = {name: ({"UUID": str(uuid.uuid4()), "Name": "CI " + name}, b"fixture") for name in signer.TARGETS}
         projects = []
 
         def run(*args, **kwargs):
             self.assertNotIn(signer.SECRET, os.environ)
             if args[0] == "xcodebuild":
                 projects.append(args[args.index("-scheme") + 1])
+                self.assertFalse(any(str(arg).startswith("PROVISIONING_PROFILE_SPECIFIER=") for arg in args))
+                for profile, _ in profiles.values():
+                    expected = profile["UUID"] if len(projects) == 2 else profile["Name"]
+                    self.assertTrue(any(str(arg).endswith("=" + expected) for arg in args))
+                self.assertEqual(len(list(self.folder.rglob("*.mobileprovision"))), 4)
+                if len(projects) == 1:
+                    raise SystemExit("xcodebuild failed (65). No matching profile.")
 
         def transform(mode, source, result, key, binding):
             self.assertEqual(mode, "seal")
@@ -145,7 +159,7 @@ class SigningTests(unittest.TestCase):
              patch.object(signer, "run", side_effect=run), patch.object(signer, "transform", side_effect=transform), \
              patch.object(signer, "verify", return_value="TEST123456.test.app"), redirect_stdout(StringIO()):
             signer.build()
-        self.assertEqual(projects, ["InboxRelayPhone", "InboxRelayMac"])
+        self.assertEqual(projects, ["InboxRelayPhone", "InboxRelayPhone", "InboxRelayMac"])
         self.assertEqual((self.folder / "outputs").read_text().strip(), "signed=true")
         self.assertEqual(list(self.folder.rglob("*.mobileprovision")), [])
         self.assertEqual(list(self.folder.rglob("*.provisionprofile")), [])
