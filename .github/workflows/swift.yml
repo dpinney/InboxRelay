@@ -18,6 +18,8 @@ jobs:
           persist-credentials: false
       - name: Test core logic and storage with synthetic fixtures
         run: swift test
+      - name: Validate per-target signing settings and encrypted artifact round trip
+        run: python3 Tools/Signing/personal.py test
       - name: Render the actual SwiftUI card with sample counts
         run: |
           xcrun swiftc -parse-as-library -target arm64-apple-macosx14.0 \

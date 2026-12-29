@@ -77,7 +77,7 @@ public enum Fastmail {
 
     // Inspect the original bytes first, then reconstruct the URL from the
     // approved hostname and path. Exclude user info, escapes and queries.
-    private static func endpoint(_ raw: String?) throws -> URL {
+    public static func endpoint(_ raw: String?, basePath: String = "/jmap/api") throws -> URL {
         let invalid = MailFailure(message: "Check API address")
         guard let raw, raw.utf8.count <= 283, raw.utf8.allSatisfy({ (33...126).contains($0) }),
               raw.prefix(8).lowercased() == "https://",
@@ -85,7 +85,7 @@ public enum Fastmail {
         let path = raw[slash...]
         var host = raw[raw.index(raw.startIndex, offsetBy: 8)..<slash].lowercased()
         if host.hasSuffix(":443") { host.removeLast(4) }
-        guard path == "/jmap/api/" || path == "/jmap/api",
+        guard path == basePath + "/" || path == basePath,
               host.count <= 253,
               host == "api.fastmail.com" || host.hasSuffix(".api.fastmail.com"),
               host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ part in

@@ -3,8 +3,8 @@ import Security
 
 // The app and extension have the same first Keychain access group. The
 // credential and mail cache stay on this device, including on macOS.
-private enum SharedVault {
-    private static func query(_ key: String) -> [String: Any] {
+enum SharedVault {
+    private static func query(_ key: String) throws -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "com.inboxrelay.fastmail",
@@ -13,6 +13,17 @@ private enum SharedVault {
         ]
         #if os(macOS)
         query[kSecUseDataProtectionKeychain as String] = true
+        if key == "archive.writer" {
+            // Only the Mac host has this second group. Never fall back to the
+            // default shared group, even if provisioning is misconfigured.
+            guard let task = SecTaskCreateFromSelf(nil),
+                  let identifier = Bundle.main.bundleIdentifier,
+                  let groups = SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil) as? [String],
+                  let group = groups.first(where: { $0.hasSuffix(".\(identifier).archive") }) else {
+                throw MailFailure(message: "Check Mac archive signing settings.")
+            }
+            query[kSecAttrAccessGroup as String] = group
+        }
         #endif
         return query
     }
@@ -30,7 +41,7 @@ private enum SharedVault {
     }
 
     static func read<T: Decodable>(_ type: T.Type, _ key: String) throws -> T? {
-        var request = query(key)
+        var request = try query(key)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -43,7 +54,7 @@ private enum SharedVault {
     }
 
     static func write<T: Encodable>(_ item: T, _ key: String) throws {
-        let request = query(key)
+        let request = try query(key)
         let fields: [String: Any] = [
             kSecValueData as String: try JSONEncoder().encode(item),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -58,7 +69,7 @@ private enum SharedVault {
     }
 
     static func remove(_ key: String) throws {
-        let status = SecItemDelete(query(key) as CFDictionary)
+        let status = SecItemDelete(try query(key) as CFDictionary)
         if status != errSecItemNotFound { try check(status) }
     }
 }

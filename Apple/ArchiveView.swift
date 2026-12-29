@@ -1,0 +1,215 @@
+#if os(macOS)
+import ArchiveEngine
+import ArchiveLedger
+import SwiftUI
+
+@MainActor
+struct ArchiveView: View {
+    @ObservedObject var controller: ArchiveController
+    @State private var token = ""
+    @State private var replacing = false
+    @State private var starting = false
+    @State private var disconnecting = false
+    @State private var reviewing: ArchiveEvent?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 17) {
+                header
+                if let note = controller.note {
+                    Text(note).foregroundStyle(.orange).font(.callout)
+                }
+                if controller.enabled { live }
+                sources
+                if !controller.enabled {
+                    preview
+                    Divider()
+                    destination
+                    Button("Start archiving…") { starting = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!controller.ready || replacing)
+                }
+                Divider()
+                Toggle("Open InboxRelay at login", isOn: Binding(
+                    get: { controller.login }, set: { controller.setLogin($0) }))
+                Text("One Mac checks every two minutes while running. After sleep it catches up from the history still on this Mac.")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+            .padding(20).frame(maxWidth: 550, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity)
+        .alert("Start copying into Fastmail?", isPresented: $starting) {
+            Button("Cancel", role: .cancel) {}
+            Button("Start archive") { controller.start() }
+        } message: {
+            Text("Destination · \(controller.username ?? "")\nSources · \(sourceNames)\nStart · \(controller.since?.formatted() ?? "Now")\n\nTurn off other archive writers first. Texts can include login codes and private conversations. Copies can appear in email previews and remain after the original is deleted. Previous relays use different IDs and can cause duplicates.")
+        }
+        .alert("Disconnect this archive?", isPresented: $disconnecting) {
+            Button("Cancel", role: .cancel) {}
+            Button("Disconnect", role: .destructive) { controller.disconnect(); token = ""; replacing = false }
+        } message: {
+            Text("Remove the local writer token and selections. Existing mail and local deduplication records remain.")
+        }
+        .alert("Have you verified this copy is missing?", isPresented: Binding(
+            get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
+        ), presenting: reviewing) { event in
+            Button("Cancel", role: .cancel) {}
+            Button("Retry missing copy", role: .destructive) { controller.retry(event) }
+        } message: { event in
+            Text("Search all Fastmail folders for \(event.messageID) and check the results first. A slow index can make an existing copy look missing. Retrying can create a duplicate.")
+        }
+    }
+
+    private var sourceNames: String {
+        ArchiveKind.allCases.filter { controller.inputs[$0] != nil }.map(\.name).joined(separator: ", ")
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Archive to Fastmail").font(.title.bold())
+                if controller.enabled {
+                    Label("Running on this Mac", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                } else {
+                    Text("Off · No mail will be imported").foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if controller.busy { ProgressView().controlSize(.small) }
+            if controller.enabled { Button("Pause") { controller.pause() } }
+        }
+    }
+
+    private var live: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(controller.username ?? "").font(.headline).privacySensitive()
+            if let start = controller.since { Text("From \(start.formatted())").foregroundStyle(.secondary) }
+            if let result = controller.report, let counts = result.totals {
+                HStack(spacing: 36) {
+                    metric(counts.archived, "Confirmed")
+                    metric(counts.queued, "Queued")
+                    metric(counts.uncertain, "Review")
+                }
+                Text("All runs for this account. Unscanned history is excluded.").font(.caption).foregroundStyle(.secondary)
+                if !result.review.isEmpty {
+                    DisclosureGroup("Check uncertain copies") {
+                        ForEach(result.review, id: \.self) { event in
+                            VStack(alignment: .leading) {
+                                Text(event.messageID).font(.caption.monospaced()).textSelection(.enabled)
+                                Button("I verified it’s missing…") { reviewing = event }.disabled(controller.busy)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+                        }
+                    }
+                }
+            }
+            HStack {
+                Button("Check now") { controller.run(manual: true) }.disabled(controller.busy)
+                if let last = controller.lastRun, let report = controller.report {
+                    Text("\(last.formatted(date: .omitted, time: .shortened)) · \(report.imported) imported · \(report.matched) matched")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func metric(_ count: Int, _ name: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(count, format: .number).font(.title.bold().monospacedDigit())
+            Text(name).foregroundStyle(.secondary).font(.callout)
+        }
+    }
+
+    private var sources: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Label(controller.enabled ? "Latest scan" : "Choose synced history", systemImage: "internaldrive").font(.headline)
+            if !controller.enabled {
+                Text("Use ⇧⌘G in the file picker to enter a path. Preview reads selected files locally. No attachments or audio are copied.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(ArchiveKind.allCases, id: \.self) { kind in
+                let url = controller.inputs[kind]
+                if !controller.enabled || url != nil {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(kind.name).fontWeight(.medium)
+                            Spacer()
+                            if !controller.enabled {
+                                Button(url == nil ? "Choose…" : "Change…") { controller.choose(kind) }
+                                if url != nil {
+                                    Button { controller.change(kind, nil) } label: { Image(systemName: "xmark.circle") }
+                                        .buttonStyle(.borderless).accessibilityLabel("Remove \(kind.name)")
+                                }
+                            }
+                        }
+                        if !controller.enabled {
+                            Text(url?.path ?? "~/" + kind.path).font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let stats = (controller.enabled ? controller.report : controller.preview)?.sources[kind] {
+                            if stats.unavailable { Text("Can’t read this database").foregroundStyle(.orange) }
+                            else {
+                                Text("\(stats.incoming) incoming · \(stats.outgoing) outgoing · \(stats.incomplete) partial · \(stats.skipped) skipped\(stats.limited ? " · more pending" : "")")
+                                    .font(.callout).monospacedDigit()
+                            }
+                        }
+                    }
+                }
+            }
+        }.disabled(controller.busy)
+    }
+
+    private var preview: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Toggle("Include history from a specific date", isOn: Binding(
+                get: { controller.since != nil },
+                set: { controller.changeStart($0 ? Date().addingTimeInterval(-86_400) : nil) }))
+            if let start = controller.since {
+                DatePicker("Start", selection: Binding(get: { start }, set: { controller.changeStart($0) }), in: ...Date())
+                Text("Preview shows eligible records, including copies already archived. Overlap with other relays can create duplicates.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("Preview the last 24 hours. Live copying begins when you press Start.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Button("Preview locally") { controller.check() }
+                .buttonStyle(.bordered)
+            if controller.preview?.complete == true {
+                Label("Preview complete. Compare these counts with your devices.", systemImage: "checkmark.circle")
+                    .font(.callout)
+            }
+        }.disabled(controller.busy || controller.inputs.isEmpty)
+    }
+
+    private var destination: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Archive account", systemImage: "envelope").font(.headline)
+            Text("Incoming → Inbox, unread. Outgoing → Sent, read. Copies include text, call details and available voicemail transcripts. Replies here don’t send texts.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let name = controller.username {
+                Text(name).privacySensitive().fontWeight(.medium)
+                if !replacing {
+                    HStack {
+                        Button("Replace token") { replacing = true }
+                        Button("Disconnect…", role: .destructive) { disconnecting = true }
+                    }
+                }
+            }
+            if controller.username == nil || replacing {
+                Text("Use a separate JMAP token with read/write Email access. It stays in this Mac’s Keychain.")
+                    .font(.callout).foregroundStyle(.secondary)
+                SecureField("Archive token", text: $token).privacySensitive().textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Connect") {
+                        controller.connect(token)
+                        token = ""
+                        replacing = false
+                    }.disabled(token.isEmpty)
+                    if replacing { Button("Cancel") { token = ""; replacing = false } }
+                    Spacer()
+                    Link("Fastmail API settings", destination: URL(string: "https://app.fastmail.com/settings/security")!)
+                }
+            }
+        }.disabled(controller.busy)
+    }
+}
+#endif

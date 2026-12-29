@@ -61,6 +61,24 @@ public enum ArchiveProbe {
     }
 
     private static func measure(_ file: URL, table: String, columns: [String], sql: String) throws -> [Int] {
+        try withDatabase(file) { db in
+            // Names come exclusively from the three fixed queries above. Reject
+            // views, virtual tables, missing columns and computed substitutes.
+            let columnList = columns.map { "'\($0)'" }.joined(separator: ",")
+            let schema = try aggregates(db, """
+                SELECT (SELECT count(*) FROM pragma_table_list
+                         WHERE schema='main' AND type='table' AND name='\(table)' COLLATE NOCASE),
+                       (SELECT count(*) FROM pragma_table_xinfo('\(table)', 'main')
+                         WHERE hidden=0 AND name COLLATE NOCASE IN (\(columnList)))
+                """)
+            guard schema == [1, columns.count] else { throw ArchiveProbeError.unsupportedSchema }
+            return try aggregates(db, sql)
+        }
+    }
+
+    /// Shared by aggregate diagnostics and the opt-in history readers. The handle is
+    /// valid only inside the closure. Each invocation has a single read snapshot.
+    package static func withDatabase<T>(_ file: URL, _ body: (OpaquePointer) throws -> T) throws -> T {
         guard file.isFileURL, ["", "localhost"].contains(file.host ?? ""), !file.path.contains("\0"),
               let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               info.isRegularFile == true, info.isSymbolicLink != true,
@@ -79,17 +97,7 @@ public enum ArchiveProbe {
         let setup = "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;"
         guard sqlite3_exec(db, setup, nil, nil, nil) == SQLITE_OK else { throw failure(db) }
 
-        // Names come exclusively from the three fixed queries above. Reject
-        // views, virtual tables, missing columns and computed substitutes.
-        let columnList = columns.map { "'\($0)'" }.joined(separator: ",")
-        let schema = try aggregates(db, """
-            SELECT (SELECT count(*) FROM pragma_table_list
-                     WHERE schema='main' AND type='table' AND name='\(table)' COLLATE NOCASE),
-                   (SELECT count(*) FROM pragma_table_xinfo('\(table)', 'main')
-                     WHERE hidden=0 AND name COLLATE NOCASE IN (\(columnList)))
-            """)
-        guard schema == [1, columns.count] else { throw ArchiveProbeError.unsupportedSchema }
-        return try aggregates(db, sql)
+        return try body(db)
     }
 
     private static func aggregates(_ db: OpaquePointer, _ sql: String) throws -> [Int] {
@@ -109,7 +117,7 @@ public enum ArchiveProbe {
         return counts
     }
 
-    private static func failure(_ db: OpaquePointer) -> ArchiveProbeError {
+    package static func failure(_ db: OpaquePointer) -> ArchiveProbeError {
         switch sqlite3_errcode(db) {
         case SQLITE_BUSY, SQLITE_LOCKED: return .busy
         case SQLITE_CANTOPEN, SQLITE_IOERR, SQLITE_READONLY, SQLITE_PERM: return .unavailable

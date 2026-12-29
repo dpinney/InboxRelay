@@ -126,15 +126,23 @@ final class RelayState: ObservableObject {
 @MainActor
 struct RelayApp: App {
     @StateObject private var state = RelayState()
+    #if os(macOS)
+    @StateObject private var archive = ArchiveController()
+    #endif
 
     var body: some Scene {
         #if os(macOS)
         Window("InboxRelay", id: "main") {
-            RelayHome(state: state).frame(minWidth: 420, minHeight: 620)
+            TabView {
+                RelayHome(state: state).tabItem { Label("Mail", systemImage: "tray") }
+                ArchiveView(controller: archive).tabItem { Label("Archive", systemImage: "archivebox") }
+            }
+            .padding(10)
+            .frame(minWidth: 480, minHeight: 620)
         }
-        .defaultSize(width: 475, height: 700)
+        .defaultSize(width: 525, height: 735)
         MenuBarExtra("InboxRelay", systemImage: "tray.full") {
-            RelayMenu(state: state)
+            RelayMenu(state: state, archive: archive)
         }
         #else
         WindowGroup { RelayHome(state: state) }
@@ -146,6 +154,7 @@ struct RelayApp: App {
 @MainActor
 private struct RelayMenu: View {
     @ObservedObject var state: RelayState
+    @ObservedObject var archive: ArchiveController
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         Button("Open InboxRelay") {
@@ -158,6 +167,12 @@ private struct RelayMenu: View {
         }
         .disabled(state.busy || state.reading)
         Divider()
+        if archive.enabled {
+            Text(archive.menuSummary)
+            Button("Check archive now") { archive.run(manual: true) }.disabled(archive.busy)
+            Button("Pause archive") { archive.pause() }
+            Divider()
+        }
         Button("Quit InboxRelay") { NSApplication.shared.terminate(nil) }
     }
 }

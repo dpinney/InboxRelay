@@ -30,7 +30,7 @@ public actor ArchiveLedger {
 
     public enum Outcome: Sendable {
         case confirmed
-        /// Use only if the external write definitively never started.
+        /// Use only if the write never started or the server explicitly refused it.
         case failedBeforeWrite
         /// Includes a timeout after submission or a response that could not be verified.
         case ambiguous
@@ -79,6 +79,19 @@ public actor ArchiveLedger {
     public func claimNext() throws -> Attempt? {
         if try store.hasActiveWriter() { throw Failure.writerBusy }
         guard let event = try store.firstQueued() else { return nil }
+        return try claim(event)
+    }
+
+    /// A scan rereads private content from the selected source. A missing
+    /// source row must never cause a different event to be submitted in its place.
+    public func prepare(_ event: ArchiveEvent) throws -> Bool {
+        if try store.hasActiveWriter() { throw Failure.writerBusy }
+        if let state = try store.stage(of: event) { return state == "queued" }
+        return try enqueue(event)
+    }
+
+    public func claim(_ event: ArchiveEvent) throws -> Attempt {
+        if try store.hasActiveWriter() { throw Failure.writerBusy }
         let claim = Attempt(event: event, ticket: UUID())
         guard try store.execute("""
             UPDATE events SET stage='writing', ticket=?
@@ -107,6 +120,14 @@ public actor ArchiveLedger {
         case .confirmedAbsent: try transition(claim, from: "reconcile", to: "queued")
         }
     }
+
+    public struct Totals: Equatable, Sendable {
+        public let archived: Int
+        public let queued: Int
+        public let uncertain: Int
+    }
+
+    public func totals() throws -> Totals { try store.totals() }
 
     private func transition(_ claim: Attempt, from: String, to: String) throws {
         // Rotate a retry to the back so one inaccessible event cannot block the backlog.
@@ -198,6 +219,29 @@ private final class LedgerStore {
 
     func hasActiveWriter() throws -> Bool {
         try !query("SELECT 1 FROM events WHERE stage='writing' LIMIT 1") { _ in true }.isEmpty
+    }
+
+    func stage(of event: ArchiveEvent) throws -> String? {
+        try query("SELECT stage FROM events WHERE kind=? AND event_id=?",
+                  [event.source.rawValue, event.id.uuidString]) { row in
+            guard let text = sqlite3_column_text(row, 0) else { throw Failure.corruptRecord }
+            return String(cString: text)
+        }.first
+    }
+
+    func totals() throws -> ArchiveLedger.Totals {
+        let counts = try query("""
+            SELECT count(CASE WHEN stage='archived' THEN 1 END),
+                   count(CASE WHEN stage='queued' THEN 1 END),
+                   count(CASE WHEN stage IN ('writing','reconcile') THEN 1 END)
+            FROM events
+            """) { row in
+            ArchiveLedger.Totals(archived: Int(sqlite3_column_int64(row, 0)),
+                                 queued: Int(sqlite3_column_int64(row, 1)),
+                                 uncertain: Int(sqlite3_column_int64(row, 2)))
+        }
+        guard let count = counts.first else { throw Failure.corruptRecord }
+        return count
     }
 
     func firstQueued() throws -> ArchiveEvent? {

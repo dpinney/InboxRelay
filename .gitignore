@@ -14,3 +14,13 @@ DerivedData/
 Local.xcconfig
 *.xcarchive
 /MailCard.png
+*.p8
+*.pfx
+*.ipa
+*.provisionprofile
+*.storedata*
+*.provisioningprofile
+*.sqlitedb*
+*.cer
+*.p7b
+*.mobileconfig
