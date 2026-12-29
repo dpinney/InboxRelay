@@ -45,5 +45,7 @@
 	<string>public.app-category.productivity</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>InboxRelay selects the mailbox you tap in Apple Mail.</string>
 </dict>
 </plist>

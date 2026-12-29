@@ -25,7 +25,7 @@ jobs:
       - name: Render the actual SwiftUI card with sample counts
         run: |
           xcrun swiftc -parse-as-library -target arm64-apple-macosx14.0 \
-            Sources/MailCore/MailSnapshot.swift Apple/MailCard.swift Tools/RenderCard.swift \
+            Sources/MailCore/MailSnapshot.swift Sources/MailCore/MailboxRoute.swift Apple/MailCard.swift Tools/RenderCard.swift \
             -o "$RUNNER_TEMP/render-card"
           TZ=America/New_York "$RUNNER_TEMP/render-card"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

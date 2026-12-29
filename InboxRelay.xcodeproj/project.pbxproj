@@ -4,6 +4,52 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+		B20A000000000000000000A0 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "MailboxRoute.swift";
+			sourceTree = "<group>";
+		};
+		B20A000000000000000000A1 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000A0;
+		};
+		B20A000000000000000000A2 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000A0;
+		};
+		B20A000000000000000000A3 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000A0;
+		};
+		B20A000000000000000000A4 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000A0;
+		};
+		B20A000000000000000000A5 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "MailboxNavigation.swift";
+			sourceTree = "<group>";
+		};
+		B20A000000000000000000A6 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000A5;
+		};
+		B20A000000000000000000A7 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000A5;
+		};
+		B20A000000000000000000A8 = {
+			isa = PBXFileReference;
+			lastKnownFileType = file;
+			path = "InboxRelay Mail.shortcut";
+			sourceTree = "<group>";
+		};
+		B20A000000000000000000A9 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000A8;
+		};
 		B20A000000000000000000E0 = {
 			isa = PBXFileReference;
 			lastKnownFileType = text.xml;
@@ -135,6 +181,8 @@
 			path = Apple;
 			children = (
 				B20A0000000000000000000D,
+				B20A000000000000000000A5,
+				B20A000000000000000000A8,
 				B20A0000000000000000000E,
 				B20A0000000000000000000C,
 				B20A0000000000000000000B,
@@ -182,6 +230,7 @@
 			children = (
 				B20A00000000000000000017,
 				B20A00000000000000000018,
+				B20A000000000000000000A0,
 			);
 			sourceTree = "<group>";
 		};
@@ -268,6 +317,8 @@
 				B20A00000000000000000023,
 				B20A00000000000000000024,
 				B20A00000000000000000025,
+				B20A000000000000000000A1,
+				B20A000000000000000000A6,
 				B20A00000000000000000026,
 				B20A00000000000000000027,
 				B20A00000000000000000028,
@@ -418,6 +469,7 @@
 				B20A00000000000000000035,
 				B20A00000000000000000036,
 				B20A00000000000000000037,
+				B20A000000000000000000A2,
 				B20A00000000000000000038,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -563,6 +615,8 @@
 				B20A00000000000000000045,
 				B20A00000000000000000046,
 				B20A00000000000000000047,
+				B20A000000000000000000A3,
+				B20A000000000000000000A7,
 				B20A00000000000000000048,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -583,6 +637,7 @@
 			files = (
 				B20A0000000000000000004B,
 				B20A000000000000000000E2,
+				B20A000000000000000000A9,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -710,6 +765,7 @@
 				B20A00000000000000000054,
 				B20A00000000000000000055,
 				B20A00000000000000000056,
+				B20A000000000000000000A4,
 				B20A00000000000000000057,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

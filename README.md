@@ -60,12 +60,15 @@ Use Xcode with support for your phone, a paid Apple Developer team, iOS 17 or ne
 
 ### Opening Apple Mail
 
-The widget works without Shortcuts for counts. Each tap opens the host app and requests a named Apple Shortcut. Test those routes under **Widget taps**.
+Tap a count on the widget or in the app. Both use the same destinations. The unread badge opens Mail’s Unread view when available. The displayed number counts only Inbox and Drafts. Apple Mail’s combined views can include other accounts and folders.
 
-- Create shortcuts named **InboxRelay Inbox**, **InboxRelay Drafts** and **InboxRelay Remind Me**. In each, use Mail’s **Open Mailbox** action and select the corresponding mailbox. If Remind Me is absent from the device’s picker, **Open App → Mail** is a fallback and requires selecting the mailbox manually.
-- Existing Mail Counts users can enable the compatibility switch for Inbox and Drafts. The app then passes the mailbox name to **Mail Counts iPhone** or **Mail Counts Mac**. Remind Me still uses its own shortcut.
+**Mac.** Tap Inbox or Drafts and allow InboxRelay to control Mail when prompted. The Mac host selects the mailbox directly. No shortcut is required for those two folders. Only the Mac host requests automation access to Mail. To review access, open System Settings → Privacy & Security → Automation. Some versions of Mail do not expose Remind Me or Unread to automation. If selection fails, use the Mail sidebar or configure a shortcut in Mailbox taps.
 
-Mail’s combined views can include other accounts. Tapping a widget can briefly show the host and Shortcuts. The app accepts only the three fixed routes and never puts a token or counts in the URL.
+**iPhone.** On the first tap, choose **Save InboxRelay Mail to Files**. Open the saved file in Files, tap **Add Shortcut** and keep the name **InboxRelay Mail**. You can also [download the same signed shortcut](https://github.com/dpinney/InboxRelay/raw/refs/heads/main/Apple/InboxRelay%20Mail.shortcut). Select **Remind Me** when prompted if Apple Mail offers it. Return to InboxRelay → Mailbox taps and choose **I added it** to test the selected folder. After setup, iOS can briefly show InboxRelay and Shortcuts before Mail opens. The shortcut receives only the selected folder name. It contains no email account info or token.
+
+If a folder is unavailable or opens the wrong account, edit **InboxRelay Mail** in Shortcuts and select the appropriate mailbox in its Open Mailbox action. The actions are in the order Drafts, Unread, Inbox, Remind Me. If Remind Me is missing from the picker, open that view manually in Mail.
+
+**Existing shortcuts.** Use Mailbox taps → Method to select the older Mail Counts iPhone or Mac shortcut, the separate MailInbox / MailDrafts / MailUnread iPhone shortcuts, or custom shortcuts named InboxRelay Inbox, InboxRelay Drafts, InboxRelay Unread and InboxRelay Remind Me. The older Mail Counts and MailInbox methods don’t handle Remind Me. A reported shortcut error returns you to setup.
 
 ### Disconnecting
 

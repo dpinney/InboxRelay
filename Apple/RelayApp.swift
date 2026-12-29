@@ -213,19 +213,26 @@ struct RelayApp: App {
     var body: some Scene {
         #if os(macOS)
         Window("InboxRelay", id: "main") {
-            TabView {
-                RelayHome(state: state).tabItem { Label("Mail", systemImage: "tray") }
-                ArchiveView(controller: archive).tabItem { Label("Archive", systemImage: "archivebox") }
+            MailboxHost { select, configure in
+                TabView {
+                    RelayHome(state: state, select: select, configure: configure)
+                        .tabItem { Label("Mail", systemImage: "tray") }
+                    ArchiveView(controller: archive).tabItem { Label("Archive", systemImage: "archivebox") }
+                }
+                .padding(10)
+                .frame(minWidth: 480, minHeight: 620)
             }
-            .padding(10)
-            .frame(minWidth: 480, minHeight: 620)
         }
         .defaultSize(width: 525, height: 735)
         MenuBarExtra("InboxRelay", systemImage: "tray.full") {
             RelayMenu(state: state, archive: archive)
         }
         #else
-        WindowGroup { RelayHome(state: state) }
+        WindowGroup {
+            MailboxHost { select, configure in
+                RelayHome(state: state, select: select, configure: configure)
+            }
+        }
         #endif
     }
 }
@@ -262,13 +269,11 @@ private struct RelayMenu: View {
 private struct RelayHome: View {
     @ObservedObject var state: RelayState
     @Environment(\.scenePhase) private var phase
-    @Environment(\.openURL) private var openURL
+    let select: (MailboxRoute) -> Void
+    let configure: () -> Void
     @State private var credential = ""
     @State private var replacing = false
     @State private var removing = false
-    @State private var pending: String?
-    @State private var routeError: String?
-    @AppStorage("legacyRoutes") private var legacyRoutes = false
 
     var body: some View {
         ScrollView {
@@ -285,7 +290,7 @@ private struct RelayHome: View {
                     } label: { Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
                     .disabled(state.busy)
                 }
-                MailCard(snapshot: state.snapshot, now: Date())
+                MailCard(snapshot: state.snapshot, now: Date(), onSelect: select)
                     .frame(height: 165)
                     .overlay(RoundedRectangle(cornerRadius: 22).stroke(.secondary.opacity(0.16)))
                 #if INBOXRELAY_STANDALONE
@@ -296,25 +301,16 @@ private struct RelayHome: View {
                 fastmail
                 Divider()
                 reminders
-                #if !INBOXRELAY_STANDALONE
                 Divider()
-                links
-                #endif
+                Button(action: configure) {
+                    Label("Mailbox taps", systemImage: "arrow.up.forward.app")
+                }
             }
             .padding(20).frame(maxWidth: 540)
         }
         .frame(maxWidth: .infinity)
-        .onOpenURL { url in
-            // Never pass arbitrary URL components or query strings to Shortcuts.
-            guard let route = ["inbox","drafts","remindMe"].first(where: {
-                url.absoluteString.lowercased() == "inboxrelay://" + $0.lowercased()
-            }) else { return }
-            pending = route
-            deliver()
-        }
         .onChange(of: phase, initial: true) { _, next in
             if next == .active {
-                deliver()
                 state.update(reload: false)
             }
         }
@@ -400,51 +396,5 @@ private struct RelayHome: View {
             #endif
         }
         .font(.subheadline)
-    }
-
-    private var links: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label("Widget taps", systemImage: "arrow.up.forward.app").font(.headline)
-            Text("In Shortcuts, make one Open Mailbox shortcut per button using the exact names below. If a mailbox is missing from the picker, use Open App → Mail for that button.")
-            Toggle("Use Mail Counts shortcuts for Inbox and Drafts", isOn: $legacyRoutes)
-            HStack {
-                ForEach(["inbox","drafts","remindMe"], id: \.self) { route in
-                    Button(label(route)) { pending = route; deliver() }
-                }
-            }.buttonStyle(.bordered)
-            Text(legacyRoutes ? "InboxRelay Remind Me" : "InboxRelay Inbox · InboxRelay Drafts · InboxRelay Remind Me")
-                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            if let routeError { Text(routeError).foregroundStyle(.orange) }
-        }.font(.subheadline)
-    }
-
-    private func label(_ key: String) -> String {
-        key == "inbox" ? "Inbox" : key == "drafts" ? "Drafts" : "Remind Me"
-    }
-
-    private func deliver() {
-        guard phase == .active, let route = pending else { return }
-        pending = nil
-        routeError = nil
-        var link = URLComponents()
-        link.scheme = "shortcuts"
-        link.host = "run-shortcut"
-        var items = [URLQueryItem(name: "name", value: "InboxRelay " + label(route))]
-        if legacyRoutes && route != "remindMe" {
-            #if os(macOS)
-            let shortcut = "Mail Counts Mac"
-            #else
-            let shortcut = "Mail Counts iPhone"
-            #endif
-            items = [URLQueryItem(name: "name", value: shortcut),
-                     URLQueryItem(name: "input", value: "text"),
-                     URLQueryItem(name: "text", value: label(route))]
-        }
-        link.queryItems = items
-        if let url = link.url {
-            openURL(url) { success in
-                if !success { routeError = "Couldn’t open Shortcuts." }
-            }
-        }
     }
 }

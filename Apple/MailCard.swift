@@ -6,14 +6,17 @@ import SwiftUI
 struct MailCard: View {
     let snapshot: MailSnapshot
     let now: Date
-    let destinations: [String: URL]
+    let widgetLinks: Bool
+    let onSelect: ((MailboxRoute) -> Void)?
 
     @Environment(\.colorScheme) private var scheme
 
-    init(snapshot: MailSnapshot, now: Date, destinations: [String: URL] = [:]) {
+    init(snapshot: MailSnapshot, now: Date, widgetLinks: Bool = false,
+         onSelect: ((MailboxRoute) -> Void)? = nil) {
         self.snapshot = snapshot
         self.now = now
-        self.destinations = destinations
+        self.widgetLinks = widgetLinks
+        self.onSelect = onSelect
     }
 
     private var dark: Bool { scheme == .dark }
@@ -31,11 +34,11 @@ struct MailCard: View {
         VStack(spacing: 4) {
             header
             HStack(spacing: 0) {
-                tile("inbox", "Inbox", "tray.fill", blue, snapshot.inbox)
+                tile(.inbox, "tray.fill", blue, snapshot.inbox)
                 rule
-                tile("drafts", "Drafts", "square.and.pencil", .teal, snapshot.drafts)
+                tile(.drafts, "square.and.pencil", .teal, snapshot.drafts)
                 rule
-                tile("remindMe", "Remind Me", "clock.fill", amber,
+                tile(.remindMe, "clock.fill", amber,
                      snapshot.reminderCount, partial: snapshot.reminderPartial)
             }
             HStack(spacing: 6) {
@@ -66,14 +69,16 @@ struct MailCard: View {
             Text("Mail")
             Spacer(minLength: 0)
             if let unread = snapshot.unread {
-                Text("\(unread.formatted()) unread in Inbox + Drafts")
-                    .font(.system(size: 12, weight: .semibold))
-                    .minimumScaleFactor(0.72)
-                    .foregroundStyle(blue)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(blue.opacity(0.09), in: Capsule())
-                    .privacySensitive()
+                destination(.unread) {
+                    Text("\(unread.formatted()) unread in Inbox + Drafts")
+                        .font(.system(size: 12, weight: .semibold))
+                        .minimumScaleFactor(0.72)
+                        .foregroundStyle(blue)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(blue.opacity(0.09), in: Capsule())
+                        .privacySensitive()
+                }
             }
         }
         .font(.system(size: 16, weight: .semibold))
@@ -85,8 +90,9 @@ struct MailCard: View {
     }
 
     @ViewBuilder
-    private func tile(_ key: String, _ title: String, _ symbol: String, _ tint: Color,
+    private func tile(_ route: MailboxRoute, _ symbol: String, _ tint: Color,
                       _ value: Int?, partial: Bool = false) -> some View {
+        let title = route.title
         let cell = VStack(spacing: 2) {
             Text(value.map { $0.formatted() } ?? "—")
                 .font(.system(size: 38, weight: .semibold, design: .rounded))
@@ -104,11 +110,18 @@ struct MailCard: View {
         .accessibilityLabel(Text("\(title), \(value?.formatted() ?? "unavailable")\(partial ? ", partial estimate" : "")"))
         .privacySensitive()
 
-        if let url = destinations[key] {
-            Link(destination: url) { cell }.buttonStyle(.plain)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        destination(route) { cell }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func destination<Content: View>(_ route: MailboxRoute, @ViewBuilder content: () -> Content) -> some View {
+        if let onSelect {
+            Button { onSelect(route) } label: { content() }.buttonStyle(.plain)
+        } else if widgetLinks {
+            Link(destination: route.widgetURL) { content() }.buttonStyle(.plain)
         } else {
-            cell
+            content()
         }
     }
 

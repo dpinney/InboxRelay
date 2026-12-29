@@ -53,16 +53,10 @@ private struct RelayProvider: TimelineProvider {
 
 @main
 struct RelayWidget: Widget {
-    private static let destinations: [String: URL] = [
-        "inbox": URL(string: "inboxrelay://inbox")!,
-        "drafts": URL(string: "inboxrelay://drafts")!,
-        "remindMe": URL(string: "inboxrelay://remindMe")!
-    ]
-
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: RelayBridge.kind, provider: RelayProvider()) { entry in
             MailCard(snapshot: entry.snapshot, now: entry.date,
-                     destinations: entry.example ? [:] : Self.destinations)
+                     widgetLinks: !entry.example)
                 .containerBackground(for: .widget) { Color.clear }
         }
         .configurationDisplayName("InboxRelay")
