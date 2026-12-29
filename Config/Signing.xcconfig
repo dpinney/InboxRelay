@@ -1,4 +1,7 @@
 // For local builds define RELAY_BASE_ID and DEVELOPMENT_TEAM in Local.xcconfig.
 // Use a unique reverse-DNS identifier. All four targets inherit these values.
 RELAY_BASE_ID = local.inboxrelay.personal
+// Only the TestFlight archive overrides these Mac host settings.
+RELAY_MAC_ENTITLEMENTS = Config/Mac.entitlements
+RELAY_MAC_SANDBOX = NO
 #include? "Local.xcconfig"

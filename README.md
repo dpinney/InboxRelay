@@ -14,6 +14,8 @@ The archive is off by default. Use the local preview while your old relay is sti
 
 ## Download a build
 
+For installation and automatic updates on both devices, use [internal TestFlight delivery](Docs/TestFlight.md). The browser setup uses two App Store Connect records and one additional GitHub environment secret.
+
 Sign in to GitHub in your browser and open the latest successful main run under [Actions → Swift](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml?query=branch%3Amain). Under **Artifacts**, choose a ZIP. GitHub keeps the following downloads for 30 days.
 
 - **InboxRelay-Mac-Standalone.zip** runs on macOS 14+ for Apple silicon and Intel. Unzip and open **InboxRelay Standalone.app** to try mail counts and the Mac archive. It has an ad hoc signature and no Apple notarization, so macOS may block it. Tokens stay in memory and archiving stops on quit. This edition has no widget, iCloud sync or login item.

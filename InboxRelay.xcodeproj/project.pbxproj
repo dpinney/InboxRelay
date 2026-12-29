@@ -4,6 +4,20 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+		B20A000000000000000000E0 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xml;
+			path = PrivacyInfo.xcprivacy;
+			sourceTree = "<group>";
+		};
+		B20A000000000000000000E1 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000E0;
+		};
+		B20A000000000000000000E2 = {
+			isa = PBXBuildFile;
+			fileRef = B20A000000000000000000E0;
+		};
 		B20A00000000000000000002 = {
 			isa = PBXFileReference;
 			lastKnownFileType = text.xcconfig;
@@ -64,6 +78,7 @@
 				B20A00000000000000000007,
 				B20A00000000000000000008,
 				B20A00000000000000000009,
+				B20A000000000000000000E0,
 			);
 			sourceTree = "<group>";
 		};
@@ -277,6 +292,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B20A0000000000000000002C,
+				B20A000000000000000000E1,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -325,7 +341,7 @@
 			isa = XCBuildConfiguration;
 			name = Release;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Config/Mac.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(RELAY_MAC_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Mac.plist;
@@ -340,7 +356,8 @@
 				SUPPORTED_PLATFORMS = macosx;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				ENABLE_HARDENED_RUNTIME = YES;
-				ENABLE_APP_SANDBOX = NO;
+				ENABLE_APP_SANDBOX = "$(RELAY_MAC_SANDBOX)";
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = "$(RELAY_MAC_SANDBOX)";
 			};
 		};
 		B20A00000000000000000032 = {
@@ -565,6 +582,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B20A0000000000000000004B,
+				B20A000000000000000000E2,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

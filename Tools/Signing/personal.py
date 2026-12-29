@@ -430,6 +430,42 @@ def signing_input(env):
     return decode_secret(raw)
 
 
+@contextmanager
+def provisioned_identity(folder, values, install_profiles=True):
+    """Import a private development identity for a single trusted runner job."""
+    identity = values["RELAY_SIGNING_P12"]
+    password = values["RELAY_SIGNING_PASSWORD"]
+    profiles = {name: values[PROFILE + name.upper()] for name in TARGETS}
+    sources = []
+    print("Validating profiles", flush=True)
+    for name, content in profiles.items():
+        file = folder / name
+        file.write_bytes(content)
+        sources.append(file)
+    base, team, matched = parse_profiles(sources)
+    locations = [Path.home() / "Library" / parent / "Provisioning Profiles"
+                 for parent in ("Developer/Xcode/UserData", "MobileDevice")]
+    installed = []
+    try:
+        for name, (profile, content) in matched.items() if install_profiles else ():
+            suffix = ".mobileprovision" if name.startswith("Phone") else ".provisionprofile"
+            supported = profile.get("Platform", [])
+            platforms = {"iOS"} if name.startswith("Phone") else {"OSX", "macOS"}
+            require(not supported or platforms.intersection(supported), f"Wrong profile platform for {name}.")
+            for location in locations:
+                location.mkdir(parents=True, exist_ok=True)
+                file = location / (profile_uuid(profile) + suffix)
+                with file.open("xb") as handle:
+                    installed.append(file)
+                    handle.write(content)
+        print("Importing the development identity", flush=True)
+        with signing_keychain(folder, identity, password):
+            yield base, team, matched
+    finally:
+        for file in installed:
+            file.unlink(missing_ok=True)
+
+
 def build():
     env = os.environ
     values = signing_input(env)
@@ -446,63 +482,34 @@ def build():
         return
     # No subprocess inherits the signing secret.
     output = Path(env["RUNNER_TEMP"])
-    identity = values["RELAY_SIGNING_P12"]
-    password = values["RELAY_SIGNING_PASSWORD"]
     key = values["RELAY_ARTIFACT_KEY"]
-    profiles = {name: values[PROFILE + name.upper()] for name in TARGETS}
     binding = context(REPO, env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"], env["GITHUB_SHA"])
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         folder = Path(tmp)
-        sources = []
-        print("Validating profiles", flush=True)
-        for name, content in profiles.items():
-            file = folder / name
-            file.write_bytes(content)
-            sources.append(file)
-        base, team, matched = parse_profiles(sources)
-        locations = [Path.home() / "Library" / parent / "Provisioning Profiles"
-                     for parent in ("Developer/Xcode/UserData", "MobileDevice")]
-        installed = []
         package = folder / "InboxRelay"
         package.mkdir()
-        try:
-            for name, (profile, content) in matched.items():
-                suffix = ".mobileprovision" if name.startswith("Phone") else ".provisionprofile"
-                supported = profile.get("Platform", [])
-                platforms = {"iOS"} if name.startswith("Phone") else {"OSX", "macOS"}
-                require(not supported or platforms.intersection(supported), f"Wrong profile platform for {name}.")
-                for location in locations:
-                    location.mkdir(parents=True, exist_ok=True)
-                    file = location / (profile_uuid(profile) + suffix)
-                    with file.open("xb") as handle:
-                        installed.append(file)
-                        handle.write(content)
-            print("Importing the development identity", flush=True)
-            with signing_keychain(folder, identity, password):
-                stores = set()
-                for platform, sdk, directory in (("Phone", "iOS", "Release-iphoneos"), ("Mac", "macOS", "Release")):
-                    print(f"Building signed {platform} app and widget", flush=True)
-                    name = "InboxRelay" + platform
-                    derived = folder / ("Derived" + platform)
-                    for by_name in (True, False):
-                        flags = settings(base, team, matched, by_name=by_name)
-                        try:
-                            run("xcodebuild", "-project", "InboxRelay.xcodeproj", "-scheme", name,
-                                "-destination", "generic/platform=" + sdk, "-configuration", "Release",
-                                "-derivedDataPath", derived, *flags, "CURRENT_PROJECT_VERSION=" + env["GITHUB_RUN_NUMBER"],
-                                "build")
-                            break
-                        except SystemExit as error:
-                            if not by_name or "No matching profile" not in str(error):
-                                raise
-                            print("Profile name lookup failed. Retrying with original UUIDs.", flush=True)
-                    bundle = name + ".app"
-                    run("ditto", derived / "Build/Products" / directory / bundle, package / bundle)
-                    stores.add(verify(package / bundle, platform, matched))
-                require(stores == {team + "." + base}, "Check iCloud configuration on both platforms.")
-        finally:
-            for file in installed:
-                file.unlink(missing_ok=True)
+        with provisioned_identity(folder, values) as (base, team, matched):
+            stores = set()
+            for platform, sdk, directory in (("Phone", "iOS", "Release-iphoneos"), ("Mac", "macOS", "Release")):
+                print(f"Building signed {platform} app and widget", flush=True)
+                name = "InboxRelay" + platform
+                derived = folder / ("Derived" + platform)
+                for by_name in (True, False):
+                    flags = settings(base, team, matched, by_name=by_name)
+                    try:
+                        run("xcodebuild", "-project", "InboxRelay.xcodeproj", "-scheme", name,
+                            "-destination", "generic/platform=" + sdk, "-configuration", "Release",
+                            "-derivedDataPath", derived, *flags, "CURRENT_PROJECT_VERSION=" + env["GITHUB_RUN_NUMBER"],
+                            "build")
+                        break
+                    except SystemExit as error:
+                        if not by_name or "No matching profile" not in str(error):
+                            raise
+                        print("Profile name lookup failed. Retrying with original UUIDs.", flush=True)
+                bundle = name + ".app"
+                run("ditto", derived / "Build/Products" / directory / bundle, package / bundle)
+                stores.add(verify(package / bundle, platform, matched))
+            require(stores == {team + "." + base}, "Check iCloud configuration on both platforms.")
         print("Encrypting both apps", flush=True)
         archive = folder / "signed.zip"
         run("ditto", "-c", "-k", package, archive)

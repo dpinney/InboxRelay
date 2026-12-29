@@ -129,8 +129,13 @@ struct ArchiveView: View {
         VStack(alignment: .leading, spacing: 11) {
             Label(controller.enabled ? "Latest scan" : "Choose synced history", systemImage: "internaldrive").font(.headline)
             if !controller.enabled {
+                #if INBOXRELAY_TESTFLIGHT
+                Text("Choose each database’s folder so InboxRelay can read recent SQLite changes. Paste its path with ⇧⌘G. macOS may restrict access. Preview locally before switching over.")
+                    .font(.callout).foregroundStyle(.secondary)
+                #else
                 Text("Use ⇧⌘G in the file picker to enter a path. Preview reads selected files locally. No attachments or audio are copied.")
                     .font(.callout).foregroundStyle(.secondary)
+                #endif
             }
             ForEach(ArchiveKind.allCases, id: \.self) { kind in
                 let url = controller.inputs[kind]
@@ -148,8 +153,14 @@ struct ArchiveView: View {
                             }
                         }
                         if !controller.enabled {
+                            #if INBOXRELAY_TESTFLIGHT
+                            Text(url?.deletingLastPathComponent().path ?? "~/" + kind.directory)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            #else
                             Text(url?.path ?? "~/" + kind.path).font(.caption).foregroundStyle(.secondary)
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            #endif
                         }
                         if let stats = (controller.enabled ? controller.report : controller.preview)?.sources[kind] {
                             if stats.unavailable { Text("Can’t read this database").foregroundStyle(.orange) }

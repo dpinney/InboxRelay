@@ -25,6 +25,12 @@ extension ArchiveKind {
             return "Library/Group Containers/group.com.apple.FaceTime/com.apple.facetimemessagestored/Data Store/FaceTimeMessageStore-local.sqlitedb"
         }
     }
+
+    #if INBOXRELAY_TESTFLIGHT
+    var directory: String { (path as NSString).deletingLastPathComponent }
+    var filename: String { (path as NSString).lastPathComponent }
+    var bookmarkKey: String { "archive.folder." + rawValue }
+    #endif
 }
 
 @MainActor
@@ -40,7 +46,22 @@ final class ArchiveController: ObservableObject {
     }
 
     private static let key = "archive.writer"
-    private static let worker = ArchiveWorker { try HistoryReader.scan(kind: $0, database: $1, since: $2, after: $3, limit: $4) }
+    #if INBOXRELAY_TESTFLIGHT
+    private var folders: [ArchiveKind: ReadOnlyFolder] = [:]
+    private var worker: ArchiveWorker {
+        ArchiveWorker { [folders] kind, file, since, cursor, limit in
+            // A changed bookmark must never redirect an approved archive.
+            guard let folder = folders[kind],
+                  folder.url.appendingPathComponent(kind.filename).path == file.path
+            else { throw CocoaError(.fileReadNoPermission) }
+            return try folder.read { _ in
+                try HistoryReader.scan(kind: kind, database: file, since: since, after: cursor, limit: limit)
+            }
+        }
+    }
+    #else
+    private let worker = ArchiveWorker { try HistoryReader.scan(kind: $0, database: $1, since: $2, after: $3, limit: $4) }
+    #endif
     private static var root: URL {
         URL.applicationSupportDirectory.appending(path: "InboxRelay/Archive", directoryHint: .isDirectory)
     }
@@ -72,6 +93,19 @@ final class ArchiveController: ObservableObject {
         do {
             writer = try SharedVault.read(Writer.self, Self.key)
             if let plan = writer?.plan { inputs = plan.inputs; since = plan.since }
+            #if INBOXRELAY_TESTFLIGHT
+            for (kind, file) in inputs {
+                guard let data = UserDefaults.standard.data(forKey: kind.bookmarkKey),
+                      let grant = try? ReadOnlyFolder(bookmark: data),
+                      grant.url.appendingPathComponent(kind.filename).path == file.path else {
+                    writer?.enabled = false
+                    note = "Choose the history folders again to renew access, then preview and restart."
+                    continue
+                }
+                folders[kind] = grant
+                UserDefaults.standard.set(grant.bookmark, forKey: kind.bookmarkKey)
+            }
+            #endif
         } catch { note = "Unable to read archive settings. Unlock Keychain and relaunch." }
         timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.run() }
@@ -92,21 +126,39 @@ final class ArchiveController: ObservableObject {
 
     func choose(_ kind: ArchiveKind) {
         guard !enabled, !busy else { return }
-        let target = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(kind.path)
         let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use for preview"
+        #if INBOXRELAY_TESTFLIGHT
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.message = "Press ⇧⌘G and choose ~/\(kind.directory) to read \(kind.filename) and its SQLite files."
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+        defer { directory.stopAccessingSecurityScopedResource() }
+        let file = directory.appendingPathComponent(kind.filename)
+        guard FileManager.default.isReadableFile(atPath: file.path),
+              let grant = try? ReadOnlyFolder(bookmark: ReadOnlyFolder.grant(directory)) else {
+            note = "Can’t read \(kind.filename). Check the selected folder and its macOS privacy permissions."
+            return
+        }
+        folders[kind] = grant
+        #else
+        let target = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(kind.path)
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
         panel.directoryURL = target.deletingLastPathComponent()
         panel.message = "Choose \(target.lastPathComponent). Allow access to \(kind.name) if macOS asks."
-        panel.prompt = "Use for preview"
         guard panel.runModal() == .OK, let file = panel.url else { return }
+        #endif
         change(kind, file)
     }
 
     func change(_ kind: ArchiveKind, _ file: URL?) {
         guard !enabled, !busy else { return }
         inputs[kind] = file
+        #if INBOXRELAY_TESTFLIGHT
+        if file == nil { folders[kind] = nil }
+        #endif
         // A newly added source never inherits a historical start time.
         since = writer?.plan?.inputs == inputs ? writer?.plan?.since : nil
         preview = nil
@@ -153,6 +205,10 @@ final class ArchiveController: ObservableObject {
         guard !busy, !enabled else { return }
         do {
             try SharedVault.remove(Self.key)
+            #if INBOXRELAY_TESTFLIGHT
+            folders.removeAll()
+            for kind in ArchiveKind.allCases { UserDefaults.standard.removeObject(forKey: kind.bookmarkKey) }
+            #endif
             writer = nil
             inputs = [:]
             since = nil
@@ -168,7 +224,7 @@ final class ArchiveController: ObservableObject {
         preview = nil
         let plan = ArchivePlan(inputs: inputs, since: since ?? Date().addingTimeInterval(-86_400))
         perform { [self] in
-            let result = try await Self.worker.preview(plan)
+            let result = try await worker.preview(plan)
             preview = result
             if !result.complete { note = "For unavailable sources, check the file and macOS privacy permissions, or remove that source." }
         }
@@ -181,6 +237,11 @@ final class ArchiveController: ObservableObject {
         next.enabled = true
         do {
             try SharedVault.write(next, Self.key)
+            #if INBOXRELAY_TESTFLIGHT
+            for kind in ArchiveKind.allCases {
+                UserDefaults.standard.set(folders[kind]?.bookmark, forKey: kind.bookmarkKey)
+            }
+            #endif
             writer = next
             since = plan.since
             preview = nil
@@ -215,8 +276,8 @@ final class ArchiveController: ObservableObject {
         perform { [self] in
             let destination = try await FastmailArchive.connect(token: writer.token)
             try Task.checkCancellation()
-            let result = try await Self.worker.run(selected, root: Self.root, expectedAccount: writer.account,
-                                                   destination: destination)
+            let result = try await worker.run(selected, root: Self.root, expectedAccount: writer.account,
+                                              destination: destination)
             try Task.checkCancellation()
             report = result
             lastRun = Date()

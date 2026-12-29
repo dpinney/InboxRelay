@@ -41,6 +41,11 @@ enum SharedVault {
         #if os(macOS)
         query[kSecUseDataProtectionKeychain as String] = true
         if key == "archive.writer" {
+            #if INBOXRELAY_TESTFLIGHT
+            // The sandbox has a separate archive ledger. Require an explicit
+            // preview and start before running any previously approved plan.
+            query[kSecAttrAccount as String] = "archive.writer.sandbox"
+            #endif
             // Only the Mac host has this second group. Never fall back to the
             // default shared group, even if provisioning is misconfigured.
             guard let task = SecTaskCreateFromSelf(nil),

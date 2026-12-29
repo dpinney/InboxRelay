@@ -5,6 +5,38 @@ import WidgetKit
 import AppKit
 #endif
 
+#if os(macOS) && INBOXRELAY_TESTFLIGHT
+// Scope each read to one explicitly selected directory. SQLite may also
+// need its neighboring WAL and SHM files. Store only local, read-only grants.
+struct ReadOnlyFolder: Sendable {
+    let url: URL
+    let bookmark: Data
+
+    static func grant(_ folder: URL) throws -> Data {
+        try folder.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                                includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    init(bookmark: Data) throws {
+        var stale = false
+        let folder = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+                             relativeTo: nil, bookmarkDataIsStale: &stale)
+        guard folder.isFileURL, folder.startAccessingSecurityScopedResource() else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        defer { folder.stopAccessingSecurityScopedResource() }
+        self.url = folder
+        self.bookmark = stale ? try Self.grant(folder) : bookmark
+    }
+
+    func read<T>(_ body: (URL) throws -> T) throws -> T {
+        guard url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+        defer { url.stopAccessingSecurityScopedResource() }
+        return try body(url)
+    }
+}
+#endif
+
 @MainActor
 final class RelayState: ObservableObject {
     @Published var snapshot = RelayBridge.snapshot()
@@ -12,7 +44,13 @@ final class RelayState: ObservableObject {
     @Published var busy = false
     @Published var status: String?
     #if os(macOS)
+    #if INBOXRELAY_TESTFLIGHT
+    private let mailBookmark = "mailData.bookmark"
+    @Published private var mailGrant: ReadOnlyFolder?
+    var folder: URL? { mailGrant?.url }
+    #else
     @Published var folder = UserDefaults.standard.url(forKey: "selectedMailData")
+    #endif
     @Published var share = UserDefaults.standard.bool(forKey: "syncSummary")
     @Published var reading = false
     @Published var reminderStatus: String?
@@ -22,6 +60,16 @@ final class RelayState: ObservableObject {
     init() {
         RelayBridge.synchronize()
         #if os(macOS)
+        #if INBOXRELAY_TESTFLIGHT
+        if let data = UserDefaults.standard.data(forKey: mailBookmark) {
+            do {
+                let grant = try ReadOnlyFolder(bookmark: data)
+                guard grant.url.lastPathComponent == "MailData" else { throw MailIndexError.unavailable }
+                mailGrant = grant
+                UserDefaults.standard.set(grant.bookmark, forKey: mailBookmark)
+            } catch { reminderStatus = "Choose MailData again to renew access." }
+        }
+        #endif
         // The reader belongs to the host, never the extension.
         timer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.readReminders() }
@@ -62,20 +110,38 @@ final class RelayState: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
+        #if INBOXRELAY_TESTFLIGHT
+        panel.message = "Press ⇧⌘G and enter ~/Library/Mail, then choose the active version’s MailData folder."
+        #else
         panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mail")
         panel.message = "Choose the MailData folder inside the current version of your Mail library."
+        #endif
         panel.prompt = "Use MailData"
         guard panel.runModal() == .OK, let chosen = panel.url else { return }
+        #if INBOXRELAY_TESTFLIGHT
+        defer { chosen.stopAccessingSecurityScopedResource() }
+        #endif
         guard chosen.lastPathComponent == "MailData" else {
             reminderStatus = "Choose the folder named MailData."
             return
         }
+        #if INBOXRELAY_TESTFLIGHT
+        guard let grant = try? ReadOnlyFolder(bookmark: ReadOnlyFolder.grant(chosen)) else {
+            reminderStatus = "macOS couldn’t grant read access to MailData. Choose the folder again."
+            return
+        }
+        #endif
         if chosen != folder {
             do { try RelayBridge.forgetReminders(sync: share) }
             catch { reminderStatus = error.localizedDescription; return }
         }
+        #if INBOXRELAY_TESTFLIGHT
+        mailGrant = grant
+        UserDefaults.standard.set(grant.bookmark, forKey: mailBookmark)
+        #else
         folder = chosen
         UserDefaults.standard.set(chosen, forKey: "selectedMailData")
+        #endif
         update()
         readReminders()
     }
@@ -92,8 +158,13 @@ final class RelayState: ObservableObject {
     }
 
     func stopReading() {
+        #if INBOXRELAY_TESTFLIGHT
+        mailGrant = nil
+        UserDefaults.standard.removeObject(forKey: mailBookmark)
+        #else
         folder = nil
         UserDefaults.standard.removeObject(forKey: "selectedMailData")
+        #endif
         UserDefaults.standard.removeObject(forKey: "syncSummary")
         do { try RelayBridge.forgetReminders(sync: share); reminderStatus = nil }
         catch { reminderStatus = error.localizedDescription }
@@ -107,9 +178,16 @@ final class RelayState: ObservableObject {
         Task {
             defer { reading = false }
             do {
+                #if INBOXRELAY_TESTFLIGHT
+                guard let grant = mailGrant else { return }
+                let result = try await Task.detached(priority: .utility) {
+                    try grant.read { try MailIndexReader.read(mailData: $0) }
+                }.value
+                #else
                 let result = try await Task.detached(priority: .utility) {
                     try MailIndexReader.read(mailData: selected)
                 }.value
+                #endif
                 guard selected == folder else { return }
                 guard result.count > 0 || !result.partial else {
                     throw MailIndexError.missingReminderMetadata

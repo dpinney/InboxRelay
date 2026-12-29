@@ -126,3 +126,32 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+
+  testflight:
+    name: Internal TestFlight (${{ matrix.platform }})
+    needs: [test, build]
+    if: >-
+      github.repository == 'dpinney/InboxRelay' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    environment: apple-signing
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [Phone, Mac]
+    concurrency:
+      group: inboxrelay-testflight-${{ matrix.platform }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Archive, verify and deliver to internal testers when configured
+        env:
+          INBOXRELAY_SIGNING: ${{ secrets.INBOXRELAY_SIGNING }}
+          INBOXRELAY_TESTFLIGHT: ${{ secrets.INBOXRELAY_TESTFLIGHT }}
+        run: python3 -B Tools/Signing/testflight.py "${{ matrix.platform }}"
