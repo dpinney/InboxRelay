@@ -9,6 +9,7 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
+import shlex
 import ssl
 import subprocess
 import sys
@@ -37,10 +38,59 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+def build_diagnostic(output):
+    # Public logs may contain only fixed messages. Never echo process output,
+    # even for an unknown error or a profile with a multiline name.
+    failures = {
+        "unable to build chain": "Missing certificate chain",
+        "user interaction is not allowed": "Keychain interaction required",
+        "errsecinternalcomponent": "Keychain or certificate trust failure",
+        "no identity found": "Signing identity lookup failed",
+        "resource fork": "Unexpected extended attributes",
+        "no signing certificate": "Missing signing certificate",
+        "doesn't include signing certificate": "Profile and certificate mismatch",
+        "doesn't match the entitlements": "Entitlement mismatch",
+        "doesn't support the": "Missing capability",
+        "doesn't include the": "Missing profile entitlement",
+        "doesn't match the bundle": "Profile and bundle ID mismatch",
+        "conflicting provisioning settings": "Conflicting signing settings",
+        "requires a provisioning profile": "Profile not selected",
+        "no profiles for": "No matching profile",
+        "no profile for": "No matching profile",
+        "embedded binary": "Embedded widget validation failed",
+        "entitlements file": "Entitlements file error",
+        "requires a development team": "Missing team setting",
+        "command codesign failed": "CodeSign command failed",
+        "command swiftcompile failed": "Swift compile failure",
+        "build input file cannot be found": "Missing build input",
+    }
+    lines = output.decode(errors="replace").lower().replace("’", "'").splitlines()
+    issues = [line for line in lines if "error:" in line or "failed" in line
+              or "errsec" in line or "unable to build chain" in line]
+    report = "\n".join(issues)
+    labels = [label for pattern, label in failures.items() if pattern in report]
+    if not labels and "provisioning profile" in report:
+        labels.append("Provisioning profile error")
+    stages = ("CodeSign", "ProcessProductPackaging", "ValidateEmbeddedBinary",
+              "Validate", "SwiftCompile", "Ld", "CompileAssetCatalog", "ProcessInfoPlistFile")
+    for line in reversed(lines):
+        stage = next((s for s in stages if line.lstrip().startswith(s.lower() + " ")), None)
+        if stage:
+            labels.append(stage + (" widget" if ".appex" in line else " app"))
+            break
+    return ". ".join(dict.fromkeys(labels)) or "No recognized failure category"
+
+
 def run(*args, data=None, quiet=False):
     # Capture subprocess output. Build logs can include certificate names, IDs and paths.
-    result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Keep the private temp directory at 0700, but let Xcode create normal
+    # bundle permissions for the app and its embedded extension.
+    options = {"umask": 0o022} if args[0] == "xcodebuild" and sys.version_info >= (3, 9) else {}
+    result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
     if result.returncode:
+        if args[0] == "xcodebuild" and os.getenv("GITHUB_ACTIONS") == "true":
+            reason = build_diagnostic(result.stdout + b"\n" + result.stderr)
+            raise SystemExit(f"xcodebuild failed ({result.returncode}). {reason}.")
         if not quiet and os.getenv("GITHUB_ACTIONS") != "true":
             print(result.stderr.decode(errors="replace").strip(), file=sys.stderr)
         raise SystemExit(f"{args[0]} failed. Check the current step in Docs/Signing.md.")
@@ -292,6 +342,7 @@ def signing_keychain(folder, identity, password):
     keychain = folder / "signing.keychain-db"
     bundle = folder / "identity.p12"
     code = secrets.token_hex(32)
+    previous = shlex.split(run("security", "list-keychains", "-d", "user").decode())
     run("security", "create-keychain", "-p", code, keychain)
     try:
         bundle.write_bytes(identity)
@@ -302,13 +353,18 @@ def signing_keychain(folder, identity, password):
         bundle.unlink()
         run("security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:",
             "-s", "-k", code, keychain)
-        run("security", "list-keychains", "-d", "user", "-s", keychain)
+        # Keep the runner's existing intermediate certificates discoverable.
+        run("security", "list-keychains", "-d", "user", "-s", keychain, *previous)
+        run("security", "unlock-keychain", "-p", code, keychain)
         identities = run("security", "find-identity", "-v", "-p", "codesigning", keychain)
         require(identities.count(b'"Apple Development:') == 1,
                 "Expected one valid Apple Development identity.")
         yield
     finally:
-        run("security", "delete-keychain", keychain)
+        try:
+            run("security", "list-keychains", "-d", "user", "-s", *previous)
+        finally:
+            run("security", "delete-keychain", keychain)
 
 
 def entitlements(target):

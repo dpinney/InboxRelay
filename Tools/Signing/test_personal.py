@@ -31,6 +31,18 @@ class SigningTests(unittest.TestCase):
             signer.SECRET: self.raw.decode()
         }
 
+    def test_public_build_diagnostics_are_fixed_messages(self):
+        details = b'CodeSign /private/Example.appex\nApple Development: PRIVATE\nPRIVATE: errSecInternalComponent'
+        self.assertEqual(signer.build_diagnostic(details), "Keychain or certificate trust failure. CodeSign widget")
+        self.assertEqual(signer.build_diagnostic(b'error: PRIVATE unknown'), "No recognized failure category")
+        with patch.dict(os.environ, self.env, clear=True), patch("subprocess.run") as process:
+            process.return_value.returncode = 65
+            process.return_value.stdout = b"error: No profile for PRIVATE TEAM"
+            process.return_value.stderr = b"PRIVATE KEY"
+            with self.assertRaises(SystemExit) as failure:
+                signer.run("xcodebuild")
+            self.assertEqual(str(failure.exception), "xcodebuild failed (65). No matching profile.")
+
     def test_bundle_and_trusted_context(self):
         for event in ("push", "workflow_dispatch"):
             env = dict(self.env, GITHUB_EVENT_NAME=event)
