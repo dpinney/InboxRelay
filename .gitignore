@@ -1,0 +1,15 @@
+.build/
+.swiftpm/
+.DS_Store
+*.xcodeproj/
+DerivedData/
+*.xcuserstate
+.env*
+*.p12
+*.mobileprovision
+*.db*
+*.sqlite*
+*.key
+*.pem
+Local.xcconfig
+*.xcarchive
