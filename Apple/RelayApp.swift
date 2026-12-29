@@ -280,7 +280,7 @@ private struct RelayHome: View {
             }.disabled(state.reading)
             if state.folder != nil {
                 Toggle("Share count, time and completeness through iCloud",
-                       isOn: Binding(get: { state.share }, set: state.changeSharing))
+                       isOn: Binding(get: { state.share }, set: { state.changeSharing($0) }))
                     .disabled(state.reading)
             }
             if let message = state.reminderStatus { Text(message).foregroundStyle(.orange) }
