@@ -28,7 +28,11 @@ def verify_binary(root, mac, expected_id, widget=False):
         require(info["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension",
                 "Missing WidgetKit extension")
     check("file", binary)
-    check("xcrun", "lipo", binary, "-verify_arch", "arm64", *(["x86_64"] if mac else []))
+    # Xcode 27 treats a second -verify_arch argument as another input file.
+    archs = subprocess.check_output(["xcrun", "lipo", "-archs", binary], text=True).split()
+    required = {"arm64", "x86_64"} if mac else {"arm64"}
+    missing = required.difference(archs)
+    require(not missing, f"{binary.name} missing architecture(s): {', '.join(sorted(missing))}")
     return binary
 
 
