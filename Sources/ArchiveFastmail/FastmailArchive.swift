@@ -13,8 +13,7 @@ public struct FastmailArchive: ArchiveDestination {
     public let username: String
     private let api: URL
     private let upload: URL
-    private let inbox: String
-    private let sent: String
+    private let archiveID: String
     private let client: Client
 
     public enum Failure: LocalizedError {
@@ -23,7 +22,7 @@ public struct FastmailArchive: ArchiveDestination {
         public var errorDescription: String? {
             switch self {
             case .token: return "Check the archive token and its read/write Email permission."
-            case .mailboxes: return "Fastmail needs a writable Inbox and Sent mailbox."
+            case .mailboxes: return "Check that Fastmail has an Archive mailbox where you can read, add and mark messages as read."
             case .network: return "Fastmail is unavailable. Check your connection."
             case .rateLimit: return "Fastmail rate limit reached. Try again later."
             case .invalidReply: return "Could not verify Fastmail’s response."
@@ -56,18 +55,13 @@ public struct FastmailArchive: ArchiveDestination {
         let folders = try await client.call(api, "Mailbox/get", [
             "accountId": account, "properties": ["id", "role", "myRights"]
         ])
-        func writableBox(_ role: String) throws -> String {
-            let matches = folders.list?.filter { $0.role == role }
-            guard matches?.count == 1, let box = matches?.first, validID(box.id),
-                  let rights = box.myRights, rights.mayAddItems, rights.mayReadItems,
-                  role != "sent" || rights.maySetSeen else { throw Failure.mailboxes }
-            return box.id
-        }
-        let inbox = try writableBox("inbox")
-        let sent = try writableBox("sent")
-        guard inbox != sent else { throw Failure.mailboxes }
+        // Resolve by role even if the mailbox has a localized or custom name.
+        guard let list = folders.list, let archive = list.first(where: { $0.role == "archive" }),
+              validID(archive.id), list.filter({ $0.role == "archive" || $0.id == archive.id }).count == 1,
+              let rights = archive.myRights, rights.mayAddItems, rights.mayReadItems, rights.maySetSeen
+        else { throw Failure.mailboxes }
         return FastmailArchive(accountID: account, username: session.username, api: api,
-                               upload: upload, inbox: inbox, sent: sent, client: client)
+                               upload: upload, archiveID: archive.id, client: client)
     }
 
     /// Filter text matching is server-defined. Fetch only identifiers and
@@ -108,10 +102,10 @@ public struct FastmailArchive: ArchiveDestination {
                   !Task.isCancelled else { return .failedBeforeWrite }
         } catch { return .failedBeforeWrite }
 
-        let outgoing = item.record.outgoing
+        // Set both at creation so a copy never briefly appears as new mail.
         let copy: [String: Any] = [
-            "blobId": blob.blobId, "mailboxIds": [outgoing ? sent : inbox: true],
-            "keywords": outgoing ? ["$seen": true] : [:], "receivedAt": message.receivedAt
+            "blobId": blob.blobId, "mailboxIds": [archiveID: true],
+            "keywords": ["$seen": true], "receivedAt": message.receivedAt
         ]
         do {
             let result = try await client.call(api, "Email/import", [

@@ -44,11 +44,11 @@ struct ArchiveView: View {
             .padding(20).frame(maxWidth: 550, alignment: .leading)
         }
         .frame(maxWidth: .infinity)
-        .alert("Start copying into Fastmail?", isPresented: $starting) {
+        .alert("Save copies as read in Archive?", isPresented: $starting) {
             Button("Cancel", role: .cancel) {}
             Button("Start archive") { controller.start() }
         } message: {
-            Text("Destination · \(controller.username ?? "")\nSources · \(sourceNames)\nStart · \(controller.since?.formatted() ?? "Now")\n\nTurn off other archive writers first. Texts can include login codes and private conversations. Copies can appear in email previews and remain after the original is deleted. Previous relays use different IDs and can cause duplicates.")
+            Text("Fastmail account · \(controller.username ?? "")\nSources · \(sourceNames)\nStart · \(controller.since?.formatted() ?? "Now")\n\nTurn off other archive writers first. Texts can include login codes and private conversations. Copies can appear in email previews and remain after the original is deleted. Previous relays use different IDs and can cause duplicates.")
         }
         .alert("Disconnect this archive?", isPresented: $disconnecting) {
             Button("Cancel", role: .cancel) {}
@@ -89,6 +89,8 @@ struct ArchiveView: View {
     private var live: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(controller.username ?? "").font(.headline).privacySensitive()
+            Text("Fastmail saves each new copy as read in Archive.")
+                .font(.callout).foregroundStyle(.secondary)
             if let start = controller.since { Text("From \(start.formatted())").foregroundStyle(.secondary) }
             if let result = controller.report, let counts = result.totals {
                 HStack(spacing: 36) {
@@ -200,7 +202,7 @@ struct ArchiveView: View {
     private var destination: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Archive account", systemImage: "envelope").font(.headline)
-            Text("Incoming → Inbox, unread. Outgoing → Sent, read. Copies include text, call details and available voicemail transcripts. Replies here don’t send texts.")
+            Text("InboxRelay saves texts, call details and available voicemail transcripts as read in Fastmail’s Archive. This includes any history you select. Existing copies stay unchanged. Reply to texts in Messages.")
                 .font(.callout).foregroundStyle(.secondary)
             if let name = controller.username {
                 Text(name).privacySensitive().fontWeight(.medium)

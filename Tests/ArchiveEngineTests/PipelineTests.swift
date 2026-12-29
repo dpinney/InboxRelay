@@ -31,17 +31,14 @@ final class PipelineTests: XCTestCase {
         let copies = await server.copies
         XCTAssertEqual(copies.count, 5)
         XCTAssertEqual(Set(copies.map(\.messageID)).count, 5)
-        XCTAssertEqual(copies.filter { $0.mailbox == "inbox" && !$0.seen }.count, 3)
-        XCTAssertEqual(copies.filter { $0.mailbox == "sent" && $0.seen }.count, 2)
+        XCTAssertTrue(copies.allSatisfy { $0.mailbox == "archive" && $0.seen })
         let incoming = try XCTUnwrap(copies.first { $0.text.contains("Morning 🌞") })
         let outgoing = try XCTUnwrap(copies.first { $0.text.contains("Good morning!") })
         XCTAssertEqual(incoming.received, "2024-01-01T00:00:00Z")
-        XCTAssertEqual(incoming.mailbox, "inbox")
-        XCTAssertEqual(outgoing.mailbox, "sent")
         XCTAssertEqual(incoming.reference, outgoing.reference)
-        XCTAssertTrue(copies.contains { $0.text.contains("Missed call") && $0.mailbox == "inbox" })
-        XCTAssertTrue(copies.contains { $0.text.contains("0:02:03") && $0.mailbox == "sent" })
-        XCTAssertTrue(copies.contains { $0.text.contains("Synthetic transcript") && $0.mailbox == "inbox" })
+        XCTAssertTrue(copies.contains { $0.text.contains("Missed call") })
+        XCTAssertTrue(copies.contains { $0.text.contains("0:02:03") })
+        XCTAssertTrue(copies.contains { $0.text.contains("Synthetic transcript") })
 
         // Open the same ledger again, then simulate a replacement Mac with
         // no ledger. Both must leave the remote message count unchanged.
@@ -49,12 +46,15 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(next.imported, 0)
         XCTAssertEqual(next.matched, 0)
         XCTAssertEqual(next.totals?.archived, 5)
+        // Simulate a legacy unread Inbox copy before rebuilding the local ledger.
+        await server.moveToInboxAsUnread(incoming)
+        let existing = await server.copies
         let fresh = try await worker.run(plan, root: root.appendingPathComponent("new"),
                                          expectedAccount: "account", destination: writer)
         XCTAssertEqual(fresh.matched, 5)
         XCTAssertEqual(fresh.imported, 0)
         let final = await server.copies
-        XCTAssertEqual(final, copies)
+        XCTAssertEqual(final, existing)
     }
 
     func testImportAcceptedJustBeforeConnectionLoss() async throws {
@@ -75,6 +75,7 @@ final class PipelineTests: XCTestCase {
         let copies = await server.copies
         XCTAssertEqual(copies.count, 5)
         XCTAssertEqual(Set(copies.map(\.messageID)).count, 5)
+        XCTAssertTrue(copies.allSatisfy { $0.mailbox == "archive" && $0.seen })
     }
 
     private func sources(_ root: URL) throws -> ArchivePlan {
@@ -119,8 +120,10 @@ final class PipelineTests: XCTestCase {
 /// so a duplicate upload is observable rather than hidden by the mock.
 private actor MailStore {
     struct Copy: Sendable, Equatable {
-        let messageID, reference, text, mailbox, received: String
-        let seen: Bool
+        let messageID, reference, text: String
+        var mailbox: String
+        let received: String
+        var seen: Bool
     }
     typealias JSON = [String: Any]
     let dropFirstReceipt: Bool
@@ -128,6 +131,12 @@ private actor MailStore {
     private(set) var copies = [Copy]()
 
     init(dropFirstReceipt: Bool = false) { self.dropFirstReceipt = dropFirstReceipt }
+
+    func moveToInboxAsUnread(_ copy: Copy) {
+        guard let index = copies.firstIndex(of: copy) else { return XCTFail("Missing copy") }
+        copies[index].mailbox = "inbox"
+        copies[index].seen = false
+    }
 
     func connect() async throws -> FastmailArchive {
         try await FastmailArchive.connect(token: "fixture") { request in try await self.respond(request) }
@@ -159,9 +168,11 @@ private actor MailStore {
         switch method {
         case "Mailbox/get":
             let rights = ["mayReadItems": true, "mayAddItems": true, "maySetSeen": true]
-            result["list"] = ["inbox", "sent"].map { ["role": $0, "id": $0, "myRights": rights] as JSON }
+            result["list"] = [["role": "archive", "id": "archive", "myRights": rights] as JSON]
         case "Email/query":
-            let header = try XCTUnwrap((args["filter"] as? JSON)?["header"] as? [String])
+            let filter = try XCTUnwrap(args["filter"] as? JSON)
+            let header = try XCTUnwrap(filter["header"] as? [String])
+            XCTAssertNil(filter["inMailbox"])
             let ids = copies.indices.filter { copies[$0].messageID == header.last }.map(String.init)
             result["ids"] = ids
             result["total"] = ids.count
@@ -184,6 +195,8 @@ private actor MailStore {
             let body = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(parts.last), options: .ignoreUnknownCharacters))
             let boxes = try XCTUnwrap(email["mailboxIds"] as? [String: Bool])
             let flags = try XCTUnwrap(email["keywords"] as? [String: Bool])
+            XCTAssertEqual(boxes, ["archive": true])
+            XCTAssertEqual(flags, ["$seen": true])
             let id = String(copies.count)
             copies.append(Copy(messageID: try header("Message-ID"), reference: try header("References"),
                                text: String(decoding: body, as: UTF8.self),

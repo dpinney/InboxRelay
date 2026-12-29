@@ -84,7 +84,7 @@ If a folder is unavailable or opens the wrong account, edit **InboxRelay Mail** 
 | Calls | Missed, incoming and outgoing records with available caller details and duration |
 | Voicemail | Metadata and supported transcripts when available |
 
-Incoming copies appear in Inbox unread. Outgoing copies appear in Sent read. The writer uses JMAP import. It sends no texts or outgoing email. Reply in Messages. Media, call audio and voicemail audio stay on the device. Email copies can contain sensitive texts including login codes.
+InboxRelay imports both directions directly into Fastmail’s **Archive** and marks each copy **read** at creation. This also applies to any history you select. Existing copies retain their folders and read status. If Archive is unavailable, imports stop. It sends no texts or outgoing email. Reply in Messages. Media, call audio and voicemail audio stay on the device. Email copies can contain sensitive texts including login codes.
 
 The Mac reads selected stores every two minutes while running. A private ledger and deterministic Message-IDs suppress repeat imports and flag uncertain writes for review. Apple's local databases are undocumented. Coverage depends on macOS, sync and source retention.
 

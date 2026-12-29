@@ -54,7 +54,7 @@ final class ArchiveFastmailTests: XCTestCase {
         }
     }
 
-    func testIncomingAndOutgoingCopiesOnlyUseImport() async throws {
+    func testBothDirectionsImportDirectlyIntoArchiveAsRead() async throws {
         for kind in ArchiveKind.allCases {
             for outgoing in [true, false] {
                 let item = example(kind, outgoing: outgoing)
@@ -90,8 +90,20 @@ final class ArchiveFastmailTests: XCTestCase {
         }
     }
 
+    func testUnusableArchiveNeverFallsBackToInboxOrSent() async throws {
+        for mode in [Mode.noArchive, .twoArchives, .conflictingID, .invalidID, .noRead, .noAdd, .noSeen] {
+            let fixture = Fixture(mode, example())
+            do {
+                _ = try await fixture.connect()
+                XCTFail("Unexpected access for \(mode)")
+            } catch FastmailArchive.Failure.mailboxes {}
+            let methods = await fixture.methods
+            XCTAssertEqual(methods, ["Session", "Mailbox/get"])
+        }
+    }
+
     func testDiscoveryAndPermissionFailuresPreventUploads() async throws {
-        for mode in [Mode.unsafeUpload, .readOnly, .noSent, .badRights, .unauthorized] {
+        for mode in [Mode.unsafeUpload, .readOnly, .unauthorized] {
             let fixture = Fixture(mode, example())
             do {
                 _ = try await fixture.connect()
@@ -131,7 +143,8 @@ final class ArchiveFastmailTests: XCTestCase {
 }
 
 private enum Mode {
-    case normal, unsafeUpload, readOnly, noSent, badRights, unauthorized, match, fuzzy, incompleteSearch
+    case normal, unsafeUpload, readOnly, unauthorized, match, fuzzy, incompleteSearch
+    case noArchive, twoArchives, conflictingID, invalidID, noRead, noAdd, noSeen
     case wrongAccount, uploadTimeout, wrongBlob, quota, importTimeout, wrongTag, duplicate, duplicateMismatch
     case duplicateUnverified, invalidEmail
 }
@@ -197,12 +210,25 @@ private actor Fixture {
         var tag = try XCTUnwrap(call[2] as? String)
         switch method {
         case "Mailbox/get":
-            let rights = ["mayReadItems": true, "mayAddItems": mode != .badRights, "maySetSeen": true]
-            var list: [Object] = [["id": "inbox-id", "role": "inbox", "myRights": rights]]
-            if mode != .noSent { list.append(["id": "sent-id", "role": "sent", "myRights": rights]) }
+            let rights = ["mayReadItems": true, "mayAddItems": true, "maySetSeen": true]
+            var list: [Object] = [
+                ["id": "inbox-id", "role": "inbox", "myRights": rights],
+                ["id": "sent-id", "role": "sent", "myRights": rights]
+            ]
+            let archiveRights = ["mayReadItems": mode != .noRead, "mayAddItems": mode != .noAdd,
+                                 "maySetSeen": mode != .noSeen]
+            let id = mode == .conflictingID ? "inbox-id" : mode == .invalidID ? "" : "archive-id"
+            if mode != .noArchive {
+                list.append(["id": id, "role": "archive", "myRights": archiveRights])
+            }
+            if mode == .twoArchives {
+                list.append(["id": "second-id", "role": "archive", "myRights": rights])
+            }
             payload["list"] = list
         case "Email/query":
             let filter = try XCTUnwrap(args["filter"] as? Object)
+            // Legacy copies can be in Inbox, Sent or a folder chosen by the user.
+            XCTAssertEqual(filter.count, 1)
             XCTAssertEqual(filter["header"] as? [String], ["Message-ID", item.event.messageID])
             let ids = mode == .normal ? [] : ["one"]
             payload["ids"] = ids
@@ -219,9 +245,8 @@ private actor Fixture {
             let copies = try XCTUnwrap(args["emails"] as? [String: Object])
             XCTAssertEqual(copies.count, 1)
             let copy = try XCTUnwrap(copies["copy"])
-            let outgoing = item.record.outgoing
-            XCTAssertEqual(copy["mailboxIds"] as? [String: Bool], [outgoing ? "sent-id" : "inbox-id": true])
-            XCTAssertEqual(copy["keywords"] as? [String: Bool], outgoing ? ["$seen": true] : [:])
+            XCTAssertEqual(copy["mailboxIds"] as? [String: Bool], ["archive-id": true])
+            XCTAssertEqual(copy["keywords"] as? [String: Bool], ["$seen": true])
             XCTAssertEqual(copy["receivedAt"] as? String, "2024-01-01T00:00:00Z")
             XCTAssertEqual(copy["blobId"] as? String, "fixture_blob")
             switch mode {
