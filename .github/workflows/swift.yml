@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,7 +36,7 @@ jobs:
           if-no-files-found: error
 
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -71,7 +71,7 @@ jobs:
 
   standalone:
     name: Standalone Mac app
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,7 +106,7 @@ jobs:
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner
     environment: apple-signing
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,7 +137,7 @@ jobs:
       github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner
     environment: apple-signing
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     strategy:
       fail-fast: false
