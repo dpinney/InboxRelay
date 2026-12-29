@@ -57,8 +57,10 @@ public actor ArchiveLedger {
         )
         // macOS temporary directories may use /var as an alias for /private/var.
         // Resolve the selected directory while refusing symlinks at the database file.
-        let root = directory.resolvingSymlinksInPath()
-        store = try LedgerStore(file: root.appendingPathComponent("archive-ledger.sqlite3"))
+        guard let resolved = realpath(directory.path, nil) else { throw Failure.invalidDirectory }
+        defer { free(resolved) }
+        // Foundation can standardize /private/var back to the /var symlink.
+        store = try LedgerStore(path: String(cString: resolved) + "/archive-ledger.sqlite3")
     }
 
     public func close() { store.close() }
@@ -122,10 +124,10 @@ private final class LedgerStore {
     typealias Failure = ArchiveLedger.Failure
     private var connection: OpaquePointer?
 
-    init(file: URL) throws {
+    init(path: String) throws {
         var db: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
-        let status = sqlite3_open_v2(file.path, &db, flags, nil)
+        let status = sqlite3_open_v2(path, &db, flags, nil)
         guard status == SQLITE_OK, let db else {
             sqlite3_close_v2(db)
             throw Failure.sqlite(status)

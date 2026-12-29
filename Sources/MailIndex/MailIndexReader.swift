@@ -41,7 +41,11 @@ public enum MailIndexReader {
         }
         let directory = mailData.resolvingSymlinksInPath()
         let keys = try reminderKeys(at: directory.appendingPathComponent(reminderFile))
-        let path = directory.appendingPathComponent("Envelope Index").path
+        // Preserve the physical path. On Darwin, file URLs may turn /private/var
+        // back into a symlink, which SQLite correctly rejects with NOFOLLOW.
+        guard let resolved = realpath(directory.path, nil) else { throw MailIndexError.unavailable }
+        defer { free(resolved) }
+        let path = String(cString: resolved) + "/Envelope Index"
         var handle: OpaquePointer?
         let result = sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil)
         defer { sqlite3_close(handle) }
