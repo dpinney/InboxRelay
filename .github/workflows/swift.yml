@@ -18,8 +18,28 @@ jobs:
           persist-credentials: false
       - name: Test core logic and storage with synthetic fixtures
         run: swift test
-      - name: Check the shared card on both Apple platforms
-        if: success() || failure()
+
+  build:
+    runs-on: macos-26
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scheme: InboxRelayMac
+            destination: platform=macOS,arch=arm64
+            extension: InboxRelayMac.app/Contents/PlugIns
+          - scheme: InboxRelayPhone
+            destination: generic/platform=iOS
+            extension: InboxRelayPhone.app/PlugIns
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build app and widget without signing
         run: |
-          xcrun --sdk macosx swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macosx14.0 -typecheck Sources/MailCore/*.swift Apple/MailCard.swift
-          xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios17.0-simulator -typecheck Sources/MailCore/*.swift Apple/MailCard.swift
+          xcodebuild -quiet -project InboxRelay.xcodeproj -scheme "${{ matrix.scheme }}" \
+            -configuration Debug -destination "${{ matrix.destination }}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          find "$RUNNER_TEMP/DerivedData/Build/Products" -path "*/${{ matrix.extension }}/*.appex" -type d | grep -q .

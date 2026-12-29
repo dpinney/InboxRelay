@@ -1,0 +1,339 @@
+import Foundation
+import SwiftUI
+import WidgetKit
+#if os(macOS)
+import AppKit
+#endif
+
+@MainActor
+final class RelayState: ObservableObject {
+    @Published var snapshot = RelayBridge.snapshot()
+    @Published var connected = RelayBridge.connected()
+    @Published var busy = false
+    @Published var status: String?
+    #if os(macOS)
+    @Published var folder = UserDefaults.standard.url(forKey: "selectedMailData")
+    @Published var share = UserDefaults.standard.bool(forKey: "syncSummary")
+    @Published var reading = false
+    @Published var reminderStatus: String?
+    private var timer: Timer?
+    #endif
+
+    init() {
+        RelayBridge.synchronize()
+        #if os(macOS)
+        // The reader belongs to the host, never the extension.
+        timer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.readReminders() }
+        }
+        readReminders()
+        #endif
+    }
+
+    func update(reload: Bool = true) {
+        snapshot = RelayBridge.snapshot()
+        connected = RelayBridge.connected()
+        if reload { WidgetCenter.shared.reloadTimelines(ofKind: RelayBridge.kind) }
+    }
+
+    func refresh(_ newToken: String? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            if let newToken { _ = try await RelayBridge.connect(token: newToken) }
+            else { _ = try await RelayBridge.refresh() }
+            status = nil
+        } catch { status = error.localizedDescription }
+        update()
+    }
+
+    func disconnect() {
+        do { try RelayBridge.disconnect(); status = nil }
+        catch { status = error.localizedDescription }
+        update()
+    }
+
+    #if os(macOS)
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mail")
+        panel.message = "Choose the MailData folder inside the current version of your Mail library."
+        panel.prompt = "Use MailData"
+        guard panel.runModal() == .OK, let chosen = panel.url else { return }
+        guard chosen.lastPathComponent == "MailData" else {
+            reminderStatus = "Choose the folder named MailData."
+            return
+        }
+        if chosen != folder {
+            do { try RelayBridge.forgetReminders(sync: share) }
+            catch { reminderStatus = error.localizedDescription; return }
+        }
+        folder = chosen
+        UserDefaults.standard.set(chosen, forKey: "selectedMailData")
+        update()
+        readReminders()
+    }
+
+    func changeSharing(_ value: Bool) {
+        guard !reading else { return }
+        if !value {
+            // Withdraw the previously shared copy; refresh local data below.
+            RelayBridge.stopSharing()
+        }
+        share = value
+        UserDefaults.standard.set(value, forKey: "syncSummary")
+        readReminders()
+    }
+
+    func stopReading() {
+        folder = nil
+        UserDefaults.standard.removeObject(forKey: "selectedMailData")
+        UserDefaults.standard.removeObject(forKey: "syncSummary")
+        do { try RelayBridge.forgetReminders(sync: share); reminderStatus = nil }
+        catch { reminderStatus = error.localizedDescription }
+        share = false
+        update()
+    }
+
+    func readReminders() {
+        guard let selected = folder, !reading else { return }
+        reading = true
+        Task {
+            defer { reading = false }
+            do {
+                let result = try await Task.detached(priority: .utility) {
+                    try MailIndexReader.read(mailData: selected)
+                }.value
+                guard selected == folder else { return }
+                guard result.count > 0 || !result.partial else {
+                    throw MailIndexError.missingReminderMetadata
+                }
+                let value = ReminderSummary(count: result.count, asOf: Date(), partial: result.partial)
+                try RelayBridge.publish(value, sync: share)
+                reminderStatus = result.partial ? "Some reminder records could not be verified." : nil
+                update()
+            } catch { reminderStatus = error.localizedDescription }
+        }
+    }
+    #endif
+}
+
+@main
+@MainActor
+struct RelayApp: App {
+    @StateObject private var state = RelayState()
+
+    var body: some Scene {
+        #if os(macOS)
+        Window("InboxRelay", id: "main") {
+            RelayHome(state: state).frame(minWidth: 420, minHeight: 620)
+        }
+        .defaultSize(width: 475, height: 700)
+        MenuBarExtra("InboxRelay", systemImage: "tray.full") {
+            RelayMenu(state: state)
+        }
+        #else
+        WindowGroup { RelayHome(state: state) }
+        #endif
+    }
+}
+
+#if os(macOS)
+@MainActor
+private struct RelayMenu: View {
+    @ObservedObject var state: RelayState
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Button("Open InboxRelay") {
+            openWindow(id: "main")
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+        Button("Refresh counts") {
+            state.readReminders()
+            Task { await state.refresh() }
+        }
+        .disabled(state.busy || state.reading)
+        Divider()
+        Button("Quit InboxRelay") { NSApplication.shared.terminate(nil) }
+    }
+}
+#endif
+
+@MainActor
+private struct RelayHome: View {
+    @ObservedObject var state: RelayState
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
+    @State private var credential = ""
+    @State private var replacing = false
+    @State private var removing = false
+    @State private var pending: String?
+    @State private var routeError: String?
+    @AppStorage("legacyRoutes") private var legacyRoutes = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    Text("InboxRelay").font(.title.bold())
+                    Spacer()
+                    if state.busy { ProgressView().controlSize(.small) }
+                    Button {
+                        #if os(macOS)
+                        state.readReminders()
+                        #endif
+                        Task { await state.refresh() }
+                    } label: { Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
+                    .disabled(state.busy)
+                }
+                MailCard(snapshot: state.snapshot, now: Date())
+                    .frame(height: 165)
+                    .overlay(RoundedRectangle(cornerRadius: 22).stroke(.secondary.opacity(0.16)))
+                fastmail
+                Divider()
+                reminders
+                Divider()
+                links
+            }
+            .padding(20).frame(maxWidth: 540)
+        }
+        .frame(maxWidth: .infinity)
+        .onOpenURL { url in
+            // Never pass arbitrary URL components or query strings to Shortcuts.
+            guard let route = ["inbox","drafts","remindMe"].first(where: {
+                url.absoluteString.lowercased() == "inboxrelay://" + $0.lowercased()
+            }) else { return }
+            pending = route
+            deliver()
+        }
+        .onChange(of: phase, initial: true) { _, next in
+            if next == .active {
+                deliver()
+                state.update(reload: false)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
+            state.update()
+        }
+        .alert("Remove Fastmail from this device?", isPresented: $removing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Disconnect", role: .destructive) { state.disconnect(); credential = "" }
+        }
+    }
+
+    private var fastmail: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Fastmail", systemImage: "envelope").font(.headline)
+            if !state.connected || replacing {
+                Text("Use a read-only JMAP token with Email access. It stays in this device’s Keychain.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                SecureField("Fastmail token", text: $credential)
+                    .textFieldStyle(.roundedBorder).privacySensitive()
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                HStack {
+                    Button(state.connected ? "Replace" : "Connect") {
+                        let token = credential
+                        credential = ""
+                        Task {
+                            await state.refresh(token)
+                            if state.status == nil { replacing = false }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(credential.isEmpty || state.busy)
+                    if replacing {
+                        Button("Cancel") { replacing = false; credential = "" }.disabled(state.busy)
+                    }
+                    Spacer()
+                    Link("API settings", destination: URL(string: "https://app.fastmail.com/settings/security")!)
+                }
+            } else {
+                HStack {
+                    Button("Replace token") { replacing = true }
+                    Spacer()
+                    Button("Disconnect", role: .destructive) { removing = true }
+                }.disabled(state.busy)
+            }
+            if let message = state.status { Text(message).font(.caption).foregroundStyle(.orange) }
+        }
+    }
+
+    private var reminders: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Apple Mail · Remind Me", systemImage: "clock").font(.headline)
+            #if os(macOS)
+            Text("Read reminder metadata across all local Mail accounts every ten minutes while InboxRelay runs. Select ~/Library/Mail/V…/MailData. macOS may ask for access.")
+            HStack {
+                Button(state.folder == nil ? "Choose MailData…" : "Change folder…") { state.chooseFolder() }
+                if state.reading { ProgressView().controlSize(.small) }
+                if state.folder != nil {
+                    Spacer()
+                    Button("Stop and clear", role: .destructive) { state.stopReading() }
+                }
+            }.disabled(state.reading)
+            if state.folder != nil {
+                Toggle("Share count, time and completeness through iCloud",
+                       isOn: Binding(get: { state.share }, set: state.changeSharing))
+                    .disabled(state.reading)
+            }
+            if let message = state.reminderStatus { Text(message).foregroundStyle(.orange) }
+            #else
+            Text("Enable sharing on one Mac using the same iCloud account. The timestamp shows when that Mac last read Mail.")
+            #endif
+        }
+        .font(.subheadline)
+    }
+
+    private var links: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Widget taps", systemImage: "arrow.up.forward.app").font(.headline)
+            Text("In Shortcuts, make one Open Mailbox shortcut per button using the exact names below. If a mailbox is missing from the picker, use Open App → Mail for that button.")
+            Toggle("Use Mail Counts shortcuts for Inbox and Drafts", isOn: $legacyRoutes)
+            HStack {
+                ForEach(["inbox","drafts","remindMe"], id: \.self) { route in
+                    Button(label(route)) { pending = route; deliver() }
+                }
+            }.buttonStyle(.bordered)
+            Text(legacyRoutes ? "InboxRelay Remind Me" : "InboxRelay Inbox · InboxRelay Drafts · InboxRelay Remind Me")
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            if let routeError { Text(routeError).foregroundStyle(.orange) }
+        }.font(.subheadline)
+    }
+
+    private func label(_ key: String) -> String {
+        key == "inbox" ? "Inbox" : key == "drafts" ? "Drafts" : "Remind Me"
+    }
+
+    private func deliver() {
+        guard phase == .active, let route = pending else { return }
+        pending = nil
+        routeError = nil
+        var link = URLComponents()
+        link.scheme = "shortcuts"
+        link.host = "run-shortcut"
+        var items = [URLQueryItem(name: "name", value: "InboxRelay " + label(route))]
+        if legacyRoutes && route != "remindMe" {
+            #if os(macOS)
+            let shortcut = "Mail Counts Mac"
+            #else
+            let shortcut = "Mail Counts iPhone"
+            #endif
+            items = [URLQueryItem(name: "name", value: shortcut),
+                     URLQueryItem(name: "input", value: "text"),
+                     URLQueryItem(name: "text", value: label(route))]
+        }
+        link.queryItems = items
+        if let url = link.url {
+            openURL(url) { success in
+                if !success { routeError = "Couldn’t open Shortcuts." }
+            }
+        }
+    }
+}

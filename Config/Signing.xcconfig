@@ -1,0 +1,4 @@
+// For local builds define RELAY_BASE_ID and DEVELOPMENT_TEAM in Local.xcconfig.
+// Use a unique reverse-DNS identifier. All four targets inherit these values.
+RELAY_BASE_ID = local.inboxrelay.personal
+#include? "Local.xcconfig"

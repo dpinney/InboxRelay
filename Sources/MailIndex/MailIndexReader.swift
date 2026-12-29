@@ -1,4 +1,8 @@
+#if SWIFT_PACKAGE
 import CSQLite
+#else
+import SQLite3
+#endif
 import Foundation
 
 /// Counts matching, non-deleted messages across all locally indexed accounts.

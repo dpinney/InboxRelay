@@ -1,0 +1,175 @@
+import Foundation
+import Security
+
+// The app and extension have the same first Keychain access group. The
+// credential and mail cache stay on this device, including on macOS.
+private enum SharedVault {
+    private static func query(_ key: String) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.inboxrelay.fastmail",
+            kSecAttrAccount as String: key,
+            kSecAttrSynchronizable as String: false
+        ]
+        #if os(macOS)
+        query[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return query
+    }
+
+    private static func check(_ status: OSStatus) throws {
+        guard status != errSecSuccess else { return }
+        switch status {
+        case errSecInteractionNotAllowed:
+            throw MailFailure(message: "Unlock the device to access Keychain.")
+        case errSecMissingEntitlement:
+            throw MailFailure(message: "Check the app and widget Keychain signing groups.")
+        default:
+            throw MailFailure(message: "Keychain unavailable (\(status)).")
+        }
+    }
+
+    static func read<T: Decodable>(_ type: T.Type, _ key: String) throws -> T? {
+        var request = query(key)
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        guard let data = result as? Data, let item = try? JSONDecoder().decode(type, from: data)
+        else { throw MailFailure(message: "Unable to read the saved Keychain item.") }
+        return item
+    }
+
+    static func write<T: Encodable>(_ item: T, _ key: String) throws {
+        let request = query(key)
+        let fields: [String: Any] = [
+            kSecValueData as String: try JSONEncoder().encode(item),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let add = request.merging(fields) { _, value in value }
+        let status = SecItemAdd(add as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            try check(SecItemUpdate(request as CFDictionary, fields as CFDictionary))
+        } else {
+            try check(status)
+        }
+    }
+
+    static func remove(_ key: String) throws {
+        let status = SecItemDelete(query(key) as CFDictionary)
+        if status != errSecItemNotFound { try check(status) }
+    }
+}
+
+enum RelayBridge {
+    static let kind = "InboxRelay.Mail"
+    private static let reminderKey = "reminderSummary.v1"
+
+    // Only Connect writes a credential. Every cache write carries a revision,
+    // so an old widget request can never restore a disconnected account.
+    private struct Connection: Codable, Sendable {
+        let revision: UUID
+        let token: String
+        let initial: Counts
+    }
+
+    private struct CachedMail: Codable {
+        let revision: UUID
+        let counts: Counts
+    }
+
+    private static func account() throws -> Connection? {
+        try SharedVault.read(Connection.self, "connection")
+    }
+
+    static func connected() -> Bool { (try? account()) != nil }
+
+    private static func latest(_ account: Connection) -> Counts {
+        guard let item = try? SharedVault.read(CachedMail.self, "latest"),
+              item.revision == account.revision, item.counts.asOf >= account.initial.asOf,
+              item.counts.asOf <= Date().addingTimeInterval(60)
+        else { return account.initial }
+        return item.counts
+    }
+
+    static func connect(token: String) async throws -> MailSnapshot {
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let counts = try await Fastmail.fetch(token: token)
+        try Task.checkCancellation()
+        let next = Connection(revision: UUID(), token: token, initial: counts)
+        try SharedVault.write(next, "connection")
+        try? SharedVault.remove("latest")
+        return snapshot()
+    }
+
+    static func disconnect() throws {
+        try SharedVault.remove("connection")
+        try SharedVault.remove("latest")
+    }
+
+    static func refresh() async throws -> MailSnapshot {
+        guard let start = try account() else { return snapshot() }
+        let fresh = try await Fastmail.fetch(token: start.token)
+        try Task.checkCancellation()
+        if let active = try account(), active.revision == start.revision,
+           fresh.asOf >= latest(active).asOf {
+            try SharedVault.write(CachedMail(revision: active.revision, counts: fresh), "latest")
+        }
+        return snapshot()
+    }
+
+    static func snapshot() -> MailSnapshot {
+        let mail = (try? account()).map { latest($0) }
+        // A locked Keychain or an unavailable reminder source must not hide
+        // valid readings from the other source.
+        return MailSnapshot(mail: mail, reminder: try? readReminder())
+    }
+
+    private static func validate(_ summary: ReminderSummary?) -> ReminderSummary? {
+        guard let summary, summary.asOf.timeIntervalSince1970 >= 1_577_836_800,
+              summary.count <= 9_007_199_254_740_991 else { return nil }
+        return summary.replacing(nil)
+    }
+
+    private static func readReminder() throws -> ReminderSummary? {
+        #if os(macOS)
+        return validate(try SharedVault.read(ReminderSummary.self, reminderKey))
+        #else
+        guard let data = NSUbiquitousKeyValueStore.default.data(forKey: reminderKey),
+              data.count <= 1024 else { return nil }
+        return validate(try JSONDecoder().decode(ReminderSummary.self, from: data))
+        #endif
+    }
+
+    #if os(macOS)
+    static func publish(_ summary: ReminderSummary, sync: Bool) throws {
+        guard let valid = validate(summary) else {
+            throw MailFailure(message: "Invalid Remind Me reading.")
+        }
+        let prior = try readReminder()
+        guard let selected = valid.replacing(prior) else { return }
+        if selected != prior { try SharedVault.write(selected, reminderKey) }
+        if sync {
+            // The only cloud payload is count, reading time, and partial flag.
+            let data = try JSONEncoder().encode(selected)
+            NSUbiquitousKeyValueStore.default.set(data, forKey: reminderKey)
+        }
+    }
+
+    static func stopSharing() {
+        NSUbiquitousKeyValueStore.default.removeObject(forKey: reminderKey)
+    }
+
+    static func forgetReminders(sync: Bool) throws {
+        if sync { stopSharing() }
+        try SharedVault.remove(reminderKey)
+    }
+    #endif
+
+    // Call at app launch only. iCloud propagates subsequent changes on its own.
+    static func synchronize() {
+        _ = NSUbiquitousKeyValueStore.default.synchronize()
+    }
+}
