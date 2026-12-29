@@ -18,6 +18,8 @@ jobs:
           persist-credentials: false
       - name: Test core logic and storage with synthetic fixtures
         run: swift test
+      - name: Check signing gates, secret packaging and download validation
+        run: python3 -B -m unittest discover -s Tools/Signing -p 'test_*.py'
       - name: Validate per-target signing settings and encrypted artifact round trip
         run: python3 Tools/Signing/personal.py test
       - name: Render the actual SwiftUI card with sample counts
@@ -57,3 +59,34 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
           find "$RUNNER_TEMP/DerivedData/Build/Products" -path "*/${{ matrix.extension }}/*.appex" -type d | grep -q .
+
+  sign:
+    name: Personal Apple signing
+    needs: [test, build]
+    if: >-
+      github.repository == 'dpinney/InboxRelay' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    environment: apple-signing
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, sign, verify and encrypt the tested revision
+        id: sign
+        env:
+          INBOXRELAY_SIGNING: ${{ secrets.INBOXRELAY_SIGNING }}
+        run: python3 Tools/Signing/personal.py build
+      - name: Upload encrypted apps
+        if: steps.sign.outputs.signed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: personal-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/InboxRelay.sealed
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

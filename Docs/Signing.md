@@ -1,69 +1,74 @@
-# Personal builds from GitHub Actions
+# Automatic signing on GitHub
 
-This optional setup signs both apps and both widgets for your registered devices. You can use the local Xcode builds immediately. The cloud workflow uses one Apple Development identity and four device profiles. It cannot renew them, add devices, submit to the App Store or notarize the Mac app. Keep your Apple Account password, verification codes, API keys and Fastmail tokens out of GitHub and chat.
+One **INBOXRELAY_SIGNING** environment secret enables Apple development builds on GitHub’s Mac runners. After tests and both Release builds pass, the [Swift workflow](../.github/workflows/swift.yml) signs the Mac and iPhone apps and their widgets on an owner push to `main`. Pull requests never run the signing job. You can also [run Swift manually](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml) on `main`.
 
-## 1. Run once from Xcode
+You can set this up in your browser without GitHub CLI. Keep your Apple login, Fastmail tokens and App Store Connect keys out of GitHub. Never share the generated bundle in chat, issues, screenshots or source files.
 
-Use a paid [Apple Developer Program](https://developer.apple.com/programs/enroll/) membership, current Xcode and [GitHub CLI](https://cli.github.com/) on your Mac. Sign into Xcode with your Apple Account. Connect and pair the iPhone, unlock it and enable Developer Mode if prompted. Run these commands in Terminal. If you already cloned the project and configured `Config/Local.xcconfig`, keep those identifiers and open the existing project.
+## 1. Register the devices once
 
-```sh
-gh auth login --hostname github.com
-gh repo clone dpinney/InboxRelay
-cd InboxRelay
-python3 Tools/Signing/personal.py configure
-open InboxRelay.xcodeproj
-```
+If you already ran `configure`, **keep your existing settings**. From the InboxRelay directory, update your checkout with `git pull --ff-only`. If you need a new copy, run `git clone https://github.com/dpinney/InboxRelay.git` and then `cd InboxRelay`.
 
-The prompt takes your ten-character [Team ID](https://developer.apple.com/account/#/membership). It writes a local, ignored configuration and prints the four bundle IDs. In Xcode use automatic signing for the same paid team on all targets. Run **InboxRelayPhone** on your iPhone and **InboxRelayMac** on My Mac. Resolve any registration or capability prompts first. The [local install guide](../README.md#install-a-personal-build) covers widget setup.
-
-## 2. Gather five files on your Mac
-
-Create a private folder outside the checkout, for example `mkdir -m 700 ~/InboxRelaySigning`. Keep it off shared drives.
-
-1. In **Xcode → Settings → Accounts**, select your team, open **Manage Certificates**, Control-click the Apple Development certificate and export **one** password-protected `.p12` to that folder. Use a strong unique export password. The file contains the private key. Prefer a dedicated development identity if you also sign other apps.
-2. In [Apple Developer → Profiles](https://developer.apple.com/account/resources/profiles/list), use **+** to [generate and download](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/) these four profiles into the same folder. Select the exact App IDs Xcode registered, the same exported certificate and the relevant device. Use the development choices below. File names do not matter.
-
-| Target | Profile | Bundle ID | Device |
-| --- | --- | --- | --- |
-| InboxRelayPhone | iOS App Development | Base ID | Your iPhone |
-| InboxRelayPhoneWidget | iOS App Development | Base ID + `.widget` | Your iPhone |
-| InboxRelayMac | Mac App Development | Base ID + `.mac` | Your Mac |
-| InboxRelayMacWidget | Mac App Development | Base ID + `.mac.widget` | Your Mac |
-
-The runner uses Xcode manual provisioning. Xcode-managed profiles from your local apps can fail in manual mode. These downloads let the runner sign without an Apple login or App Store Connect API key. The project supplies the iCloud Key-Value Storage and Keychain entitlements, including the Mac host’s separate archive group.
-
-## 3. Set up the protected environment
-
-Review [the workflow](../.github/workflows/personal.yml) and [setup script](../Tools/Signing/personal.py) before trusting them with your development identity. Run from the project root as the owner of the personal GitHub repository.
+Use a paid [Apple Developer Program membership](https://developer.apple.com/programs/enroll/) and Xcode on your Mac. Sign in to Xcode and run this command.
 
 ```sh
-python3 Tools/Signing/personal.py setup ~/InboxRelaySigning
+python3 Tools/Signing/personal.py configure && open InboxRelay.xcodeproj
 ```
 
-Enter your export password at the hidden prompt. Check that the printed destination is your repository before confirming. The script validates all four profiles, checks that the certificate matches, and creates or checks the **apple-signing** environment. It restricts deployments to `main` and requires your approval. The owner can approve their own runs. The script pipes seven values directly to `gh secret set --env` — the identity, its password, four profiles and a randomly generated artifact key. It keeps the key locally under `~/Library/Application Support/InboxRelay/Signing/`. Secure the original export or remove it from the staging folder.
+If prompted, enter just the ten-character [Team ID](https://developer.apple.com/account/#/membership). The script keeps your identifiers in the ignored `Config/Local.xcconfig` and prints the four App IDs. With automatic signing enabled and your paid team selected for all targets, run **InboxRelayMac → My Mac** with ⌘R. Connect and unlock your iPhone, pair it, then run **InboxRelayPhone → your iPhone**. Enable Developer Mode if prompted. You can use these local builds immediately.
 
-A job you approve can use your signing key. Check the exact commit and workflow before every approval, including any project build scripts or package changes. Avoid debug logging. Ordinary pushes and pull requests only use the unsigned workflow.
+## 2. Gather one development identity and four profiles
 
-## 4. Build and install updates
+Create a private folder outside the checkout and off shared drives.
 
-1. Check that the ordinary Swift workflow passed on the commit. Open [Personal Apple build](https://github.com/dpinney/InboxRelay/actions/workflows/personal.yml), select **Run workflow** on **main**, then open the run and approve **apple-signing** under **Review deployments**.
-2. Once green, copy the numeric run ID from the URL after `/runs/`. Within one day, connect your unlocked phone and run the following on the setup Mac. Substitute your run ID and paired device name or identifier.
+```sh
+mkdir -p -m 700 ~/InboxRelaySigning
+```
+
+1. In **Xcode → Settings → Accounts**, select your team, open **Manage Certificates**, Control-click the Apple Development identity and export one password-protected `.p12` to that folder. This file includes a private key. Prefer a dedicated development identity and use a strong, unique export password.
+2. In [Apple Developer → Profiles](https://developer.apple.com/account/resources/profiles/list), use **+** to [create and download](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/) four development profiles. Select the exact App IDs from step 1, the same exported certificate and your registered device. Place the files alongside the `.p12`. File names don’t matter.
+
+| App ID | Development profile | Device |
+| --- | --- | --- |
+| Base ID | iOS App Development | iPhone |
+| Base ID + `.widget` | iOS App Development | iPhone |
+| Base ID + `.mac` | Mac App Development | Mac |
+| Base ID + `.mac.widget` | Mac App Development | Mac |
+
+The runner uses manual provisioning. It needs two `.mobileprovision` and two `.provisionprofile` files. Xcode-managed profiles can fail in manual mode. Enable iCloud Key-Value Storage for each identifier if prompted. The Mac host has a second Keychain group for the archive token.
+
+## 3. Add one environment secret
+
+1. Open [apple-signing](https://github.com/dpinney/InboxRelay/settings/environments/32557946717/edit). Confirm **1 branch and 0 tags allowed**, with only `main` listed. Under **Environment secrets**, click **Add environment secret**. Use the name `INBOXRELAY_SIGNING`. Keep the form open in your browser on this Mac.
+2. Run the command below in the updated project. Enter the export password at the hidden prompt. Press Return when ready to paste.
 
    ```sh
-   xcrun devicectl list devices
-   python3 Tools/Signing/personal.py fetch 12345678 "My iPhone"
+   python3 Tools/Signing/personal.py copy ~/InboxRelaySigning
    ```
 
-3. The script downloads the encrypted artifact, authenticates it against the repository, commit and run, and verifies both apps and their extensions. It opens the output folder in Finder and installs the phone app when you provide the device name. Quit InboxRelay on the Mac, drag **InboxRelayMac.app** into Applications, replace the previous copy and reopen it. Preserve your settings by keeping the same bundle IDs and team.
+3. Wait for **Copied**. Paste once into the GitHub **Secret** field and save. The helper uses a local-only clipboard, requests exclusion from history and clears its value after two minutes if left running. Clipboard utilities can ignore these hints. Disable history before copying, or use the direct upload option below. Copy harmless text after saving to clear the clipboard immediately.
+4. Click **Run workflow → main** in [Actions → Swift](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml) for the first build. Adding a secret alone does not launch a build. Subsequent owner pushes sign automatically.
 
-Omit the device argument to verify and unpack only. To retry phone installation from the open folder, run `xcrun devicectl device install app --device "My iPhone" ` followed by the path to **InboxRelayPhone.app**. You can drag the app into Terminal to insert the path.
+**Optional direct upload.** If GitHub CLI is authenticated as the repository owner, use `python3 Tools/Signing/personal.py setup ~/InboxRelaySigning` instead of the clipboard steps. It checks the repository and branch rule, then pipes the same value to GitHub without using your clipboard.
 
-## Scope and troubleshooting
+The value includes the signing identity, export password, four profiles and a random download key. Compression and encoding do not protect the bundle. Treat it as a private key. The Mac keeps the download key under `~/Library/Application Support/InboxRelay/Signing/`. Keep the original export safe or remove the staging files after setup.
 
-- **Public repository.** Profiles contain device identifiers. The runner uploads only a CryptoKit AES-GCM encrypted archive with one-day retention. Keep both decrypted apps private. Build output and signer details are suppressed on the public runner.
-- **Checks.** `python3 Tools/Signing/personal.py test` verifies the four Xcode profile mappings and encrypted round trip with synthetic data on a Mac. A real signed build and launch still require the credentials and devices above.
-- **Setup fails.** Use one exported Apple Development identity with the private key, two `.mobileprovision` files and two `.provisionprofile` files. If a preexisting environment lacks protection, set the owner as sole required reviewer, allow self-review and permit only the selected branch `main` in [environment settings](https://github.com/dpinney/InboxRelay/settings/environments). Rerun setup after any partial secret upload.
-- **A build fails.** For identity or profile errors, check expiry, devices, App IDs, iCloud capability and certificate selection. To see full Xcode errors privately, select the same manual profiles in a separate local checkout and build Release. Never paste decoded profiles or raw signing logs into a public issue.
-- **Renewal.** Before the first certificate or profile expires, after replacing devices or after changing capabilities, regenerate the affected files and rerun setup. Keep existing identifiers. If the artifact key is lost, run setup on the new Mac and trigger a new build. To retire signing, remove the environment secrets and revoke a compromised identity in Apple Developer.
+## 4. Install a build
 
-See [Apple device provisioning](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices), [GitHub signing on macOS](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications) and [GitHub environment protection](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+Open the successful run in [Actions](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml). Download the **personal-1** artifact under the run summary within one day. The number increases on reruns. The MailCard artifact is only a screenshot. On the setup Mac, connect your unlocked phone and use its device name or identifier from `xcrun devicectl list devices`.
+
+```sh
+python3 Tools/Signing/personal.py install ~/Downloads/personal-1.zip "My iPhone"
+```
+
+Use the downloaded file’s actual path. If Safari unzipped the download, use the enclosed `InboxRelay.sealed` file. With an authenticated GitHub CLI you can instead run `python3 Tools/Signing/personal.py fetch RUN_ID "My iPhone"` with the numeric run ID from the URL.
+
+The helper authenticates the encrypted download against its repository, run, attempt and commit, verifies all signatures and entitlements, and opens the output folder in Finder. The optional device name installs the phone build. Quit InboxRelay on the Mac, replace **InboxRelayMac.app** in Applications and reopen it. Keep the same bundle IDs and team when updating. See [widget setup](../README.md#install-a-personal-build) and [archive setup](Archive.md).
+
+## Trust and renewal
+
+- Adding this secret authorizes automatic signing without a per-build approval. Review code before it reaches `main`, especially workflows, scripts, dependencies and Xcode build phases. Anyone who can modify trusted workflows on `main` could misuse the credential. Limit write access. You can add required reviewers in the environment if you want approval on every run.
+- Only the signing step receives the secret. The disposable Mac runner builds the tested revision, checks signatures and embedded profiles, then uploads a CryptoKit AES-GCM encrypted archive. The signed apps contain device identifiers. Keep decrypted copies private.
+- An ordinary push with no secret runs unsigned checks and reports that signing is unconfigured. Manual signing without the secret fails explicitly. A damaged bundle fails the job. If the compressed value exceeds GitHub’s 48 KB limit, use one certificate and limit each profile to the necessary device.
+- Replace the secret after certificate or profile expiry, device changes or capability changes. If you lose the download key, generate a new bundle on your Mac and rebuild. Remove the secret to stop signing. Revoke a compromised certificate in Apple Developer. Development signing does not notarize the Mac app, distribute via TestFlight or publish to the App Store.
+
+See [Apple device provisioning](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices), [GitHub signing on macOS](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications) and [environment protection](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
