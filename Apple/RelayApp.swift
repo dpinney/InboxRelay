@@ -33,7 +33,9 @@ final class RelayState: ObservableObject {
     func update(reload: Bool = true) {
         snapshot = RelayBridge.snapshot()
         connected = RelayBridge.connected()
+        #if !INBOXRELAY_STANDALONE
         if reload { WidgetCenter.shared.reloadTimelines(ofKind: RelayBridge.kind) }
+        #endif
     }
 
     func refresh(_ newToken: String? = nil) async {
@@ -208,11 +210,18 @@ private struct RelayHome: View {
                 MailCard(snapshot: state.snapshot, now: Date())
                     .frame(height: 165)
                     .overlay(RoundedRectangle(cornerRadius: 22).stroke(.secondary.opacity(0.16)))
+                #if INBOXRELAY_STANDALONE
+                Label("Standalone Mac build", systemImage: "macwindow").font(.headline)
+                Text("Counts are available here. The widget and iCloud sync require the Apple-provisioned build. Quitting clears both Fastmail tokens and stops archiving.")
+                    .font(.callout).foregroundStyle(.secondary)
+                #endif
                 fastmail
                 Divider()
                 reminders
+                #if !INBOXRELAY_STANDALONE
                 Divider()
                 links
+                #endif
             }
             .padding(20).frame(maxWidth: 540)
         }
@@ -231,9 +240,11 @@ private struct RelayHome: View {
                 state.update(reload: false)
             }
         }
+        #if !INBOXRELAY_STANDALONE
         .onReceive(NotificationCenter.default.publisher(for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
             state.update()
         }
+        #endif
         .alert("Remove Fastmail from this device?", isPresented: $removing) {
             Button("Cancel", role: .cancel) {}
             Button("Disconnect", role: .destructive) { state.disconnect(); credential = "" }
@@ -244,8 +255,13 @@ private struct RelayHome: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Fastmail", systemImage: "envelope").font(.headline)
             if !state.connected || replacing {
+                #if INBOXRELAY_STANDALONE
+                Text("Use a read-only JMAP token with Email access for this session.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                #else
                 Text("Use a read-only JMAP token with Email access. It stays in this device’s Keychain.")
                     .font(.subheadline).foregroundStyle(.secondary)
+                #endif
                 SecureField("Fastmail token", text: $credential)
                     .textFieldStyle(.roundedBorder).privacySensitive()
                     .autocorrectionDisabled()
@@ -293,11 +309,13 @@ private struct RelayHome: View {
                     Button("Stop and clear", role: .destructive) { state.stopReading() }
                 }
             }.disabled(state.reading)
+            #if !INBOXRELAY_STANDALONE
             if state.folder != nil {
                 Toggle("Share count, time and completeness through iCloud",
                        isOn: Binding(get: { state.share }, set: { state.changeSharing($0) }))
                     .disabled(state.reading)
             }
+            #endif
             if let message = state.reminderStatus { Text(message).foregroundStyle(.orange) }
             #else
             Text("Enable sharing on one Mac using the same iCloud account. The timestamp shows when that Mac last read Mail.")

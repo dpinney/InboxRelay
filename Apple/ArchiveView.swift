@@ -16,6 +16,10 @@ struct ArchiveView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 17) {
                 header
+                #if INBOXRELAY_STANDALONE
+                Text("Standalone session · Quitting clears the archive token and stops copying. Select the last stop time when restarting to catch up. Existing mail and deduplication records remain.")
+                    .font(.callout).foregroundStyle(.secondary)
+                #endif
                 if let note = controller.note {
                     Text(note).foregroundStyle(.orange).font(.callout)
                 }
@@ -30,8 +34,10 @@ struct ArchiveView: View {
                         .disabled(!controller.ready || replacing)
                 }
                 Divider()
+                #if !INBOXRELAY_STANDALONE
                 Toggle("Open InboxRelay at login", isOn: Binding(
                     get: { controller.login }, set: { controller.setLogin($0) }))
+                #endif
                 Text("One Mac checks every two minutes while running. After sleep it catches up from the history still on this Mac.")
                     .foregroundStyle(.secondary).font(.callout)
             }
@@ -195,8 +201,13 @@ struct ArchiveView: View {
                 }
             }
             if controller.username == nil || replacing {
+                #if INBOXRELAY_STANDALONE
+                Text("Use a separate JMAP token with read/write Email access for this session.")
+                    .font(.callout).foregroundStyle(.secondary)
+                #else
                 Text("Use a separate JMAP token with read/write Email access. It stays in this Mac’s Keychain.")
                     .font(.callout).foregroundStyle(.secondary)
+                #endif
                 SecureField("Archive token", text: $token).privacySensitive().textFieldStyle(.roundedBorder)
                 HStack {
                     Button("Connect") {

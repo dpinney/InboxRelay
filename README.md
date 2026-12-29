@@ -12,6 +12,15 @@ InboxRelay is a native SwiftUI app and medium WidgetKit widget for iPhone and Ma
 
 The archive is off by default. Use the local preview while your old relay is still running. Only one writer should be active after switching. The signing checks and archive tests run with synthetic data. Real device permissions, sync, widget taps and a live Fastmail import need a check on your devices.
 
+## Download a build
+
+Sign in to GitHub in your browser and open the latest successful main run under [Actions → Swift](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml?query=branch%3Amain). Under **Artifacts**, choose a ZIP. GitHub keeps the following downloads for 30 days.
+
+- **InboxRelay-Mac-Standalone.zip** runs on macOS 14+ for Apple silicon and Intel. Unzip and open **InboxRelay Standalone.app** to try mail counts and the Mac archive. It has an ad hoc signature and no Apple notarization, so macOS may block it. Tokens stay in memory and archiving stops on quit. This edition has no widget, iCloud sync or login item.
+- **InboxRelayMac-Unsigned.zip** and **InboxRelayPhone-Unsigned.zip** contain the full compiled apps with WidgetKit extensions. They require Apple signing and provisioning for use on your devices. The iPhone ZIP cannot be installed directly.
+
+For your own installable builds, [set up GitHub signing](Docs/Signing.md). The signing job publishes a separate encrypted artifact when configured.
+
 ## Where the numbers come from
 
 | Indicator | Source | Behavior |

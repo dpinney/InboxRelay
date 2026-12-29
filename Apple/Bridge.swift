@@ -1,6 +1,33 @@
 import Foundation
 import Security
 
+#if INBOXRELAY_STANDALONE && os(macOS)
+// The standalone build has no provisioning profile or extension. Never
+// weaken the signed app’s Keychain settings or write credentials to disk.
+enum SharedVault {
+    private static let lock = NSLock()
+    private static var values: [String: Data] = [:]
+
+    static func read<T: Decodable>(_ type: T.Type, _ key: String) throws -> T? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = values[key] else { return nil }
+        return try JSONDecoder().decode(type, from: data)
+    }
+
+    static func write<T: Encodable>(_ item: T, _ key: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        values[key] = try JSONEncoder().encode(item)
+    }
+
+    static func remove(_ key: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        values.removeValue(forKey: key)
+    }
+}
+#else
 // The app and extension have the same first Keychain access group. The
 // credential and mail cache stay on this device, including on macOS.
 enum SharedVault {
@@ -73,6 +100,8 @@ enum SharedVault {
         if status != errSecItemNotFound { try check(status) }
     }
 }
+
+#endif
 
 enum RelayBridge {
     static let kind = "InboxRelay.Mail"
@@ -162,15 +191,19 @@ enum RelayBridge {
         let prior = try readReminder()
         guard let selected = valid.replacing(prior) else { return }
         if selected != prior { try SharedVault.write(selected, reminderKey) }
+        #if !INBOXRELAY_STANDALONE
         if sync {
             // The only cloud payload is count, reading time, and partial flag.
             let data = try JSONEncoder().encode(selected)
             NSUbiquitousKeyValueStore.default.set(data, forKey: reminderKey)
         }
+        #endif
     }
 
     static func stopSharing() {
+        #if !INBOXRELAY_STANDALONE
         NSUbiquitousKeyValueStore.default.removeObject(forKey: reminderKey)
+        #endif
     }
 
     static func forgetReminders(sync: Bool) throws {
@@ -181,6 +214,8 @@ enum RelayBridge {
 
     // Call at app launch only. iCloud propagates subsequent changes on its own.
     static func synchronize() {
+        #if !INBOXRELAY_STANDALONE
         _ = NSUbiquitousKeyValueStore.default.synchronize()
+        #endif
     }
 }
