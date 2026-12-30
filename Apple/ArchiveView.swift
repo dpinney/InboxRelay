@@ -1,11 +1,13 @@
 #if os(macOS)
 import ArchiveEngine
 import ArchiveLedger
+import Contacts
 import SwiftUI
 
 @MainActor
 struct ArchiveView: View {
     @ObservedObject var controller: ArchiveController
+    @Environment(\.scenePhase) private var phase
     @State private var token = ""
     @State private var replacing = false
     @State private var starting = false
@@ -24,6 +26,7 @@ struct ArchiveView: View {
                     Text(note).foregroundStyle(.orange).font(.callout)
                 }
                 if controller.enabled { live }
+                if controller.inputs[.message] != nil && controller.username != nil { contactNames }
                 sources
                 if !controller.enabled {
                     preview
@@ -44,6 +47,9 @@ struct ArchiveView: View {
             .padding(20).frame(maxWidth: 550, alignment: .leading)
         }
         .frame(maxWidth: .infinity)
+        .onChange(of: phase, initial: true) { _, next in
+            if next == .active { controller.refreshContactAccess() }
+        }
         .alert("Save copies as read in Archive?", isPresented: $starting) {
             Button("Cancel", role: .cancel) {}
             Button("Start archive") { controller.start() }
@@ -125,6 +131,22 @@ struct ArchiveView: View {
             Text(count, format: .number).font(.title.bold().monospacedDigit())
             Text(name).foregroundStyle(.secondary).font(.callout)
         }
+    }
+
+    private var contactNames: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if controller.contactAccess == .authorized {
+                Toggle("Include contact names in texts", isOn: Binding(
+                    get: { controller.contactNamesEnabled }, set: { controller.setContactNames($0) }))
+            } else if controller.contactAccess == .notDetermined {
+                Button("Enable contact names") { controller.setContactNames(true) }
+            } else {
+                Text("To include names, allow InboxRelay in System Settings → Privacy & Security → Contacts.")
+            }
+            Text("This Mac matches numbers in Contacts. New text copies in Fastmail can show Alex Rivera (+16175550123). Unmatched numbers and existing copies stay as they are.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .disabled(controller.requestingContacts || controller.busy)
     }
 
     private var sources: some View {

@@ -60,19 +60,15 @@ Use Xcode with support for your phone, a paid Apple Developer team, iOS 17 or ne
 
 ### Opening Apple Mail
 
-Tap a count on the widget or in the app. Both use the same destinations. The unread badge opens Mail’s Unread view when available. The displayed number counts only Drafts and Inbox. Apple Mail’s combined views can include other accounts and folders.
+Tap Drafts, Inbox or the unread badge in the widget or app. **Remind Me is display-only.** Its count still refreshes and syncs. Open that view directly in Mail. The unread badge opens Mail’s Unread view when available. The displayed number counts only Drafts and Inbox. Apple Mail’s combined views can include other accounts and folders.
 
 **Mac.** Use **Mailbox taps → Mail automation**. Allow InboxRelay to control Apple Mail when prompted. Drafts and Inbox use Mail’s built-in mailbox selection. If Mail doesn’t expose Unread to automation, use the sidebar or an individual shortcut.
 
-**Remind Me on Mac.** Verify that **Mailbox → Go to Favorite Mailbox** shows ⌘5 for Remind Me. Keep it fifth in Favorites. InboxRelay brings up a Mail viewer and sends ⌘5 only to Mail while it’s frontmost. The legacy Mail Counts Mac method also uses this route for Remind Me. A custom individual shortcut still takes precedence if selected.
+**iPhone.** On the first tap, choose **Save InboxRelay Mail to Files**. Open the saved file in Files, tap **Add Shortcut** and keep the name **InboxRelay Mail**. You can also [download the same signed shortcut](https://github.com/dpinney/InboxRelay/raw/refs/heads/main/Apple/InboxRelay%20Mail.shortcut). If your existing shortcut works, keep it. Return to InboxRelay → Mailbox taps and choose **I added it** to test the selected folder. After setup, iOS can briefly show InboxRelay and Shortcuts before Mail opens. The shortcut receives only the selected folder name. It contains no email account info or token.
 
-On the first tap, macOS may ask for permission to send keyboard events. Check **System Settings → Privacy & Security** under **Accessibility** or **System & App Protection Override**, depending on your version. Choose Mail alone when offered. Retry the tap after granting access. If macOS blocks the event, use **Open Mail** and press ⌘5 manually. Mail doesn’t report the resulting smart mailbox to InboxRelay. Test from another folder with Mail already open and again after quitting Mail.
+If a folder is unavailable or opens the wrong account, edit **InboxRelay Mail** in Shortcuts and select the appropriate mailbox in its Open Mailbox action. The actions are in the order Drafts, Unread, Inbox.
 
-**iPhone.** On the first tap, choose **Save InboxRelay Mail to Files**. Open the saved file in Files, tap **Add Shortcut** and keep the name **InboxRelay Mail**. You can also [download the same signed shortcut](https://github.com/dpinney/InboxRelay/raw/refs/heads/main/Apple/InboxRelay%20Mail.shortcut). Select **Remind Me** when prompted if Apple Mail offers it. Return to InboxRelay → Mailbox taps and choose **I added it** to test the selected folder. After setup, iOS can briefly show InboxRelay and Shortcuts before Mail opens. The shortcut receives only the selected folder name. It contains no email account info or token.
-
-If a folder is unavailable or opens the wrong account, edit **InboxRelay Mail** in Shortcuts and select the appropriate mailbox in its Open Mailbox action. The actions are in the order Drafts, Unread, Inbox, Remind Me. If Remind Me is missing from the picker, open that view manually in Mail.
-
-**Existing shortcuts.** Use Mailbox taps → Method to select the older Mail Counts iPhone or Mac shortcut, the separate MailInbox / MailDrafts / MailUnread iPhone shortcuts, or custom shortcuts named InboxRelay Inbox, InboxRelay Drafts, InboxRelay Unread and InboxRelay Remind Me. The older Mail Counts and MailInbox methods don’t handle Remind Me. A reported shortcut error returns you to setup.
+**Existing shortcuts.** Use Mailbox taps → Method to select the older Mail Counts iPhone or Mac shortcut, the separate MailInbox / MailDrafts / MailUnread iPhone shortcuts, or custom shortcuts named InboxRelay Inbox, InboxRelay Drafts and InboxRelay Unread. A reported shortcut error returns you to setup.
 
 ### Disconnecting
 
@@ -80,7 +76,7 @@ If a folder is unavailable or opens the wrong account, edit **InboxRelay Mail** 
 
 ## Archive on the Mac
 
-[Follow the archive setup guide](Docs/Archive.md) to select synced databases, compare a local preview and enable imports. A separate Mac-only Keychain credential gives the writer JMAP Email read/write access. GitHub and the widgets never run the archive.
+[Follow the archive setup guide](Docs/Archive.md) to select synced databases, compare a local preview and enable imports. A separate Mac-only Keychain credential gives the writer JMAP Email read/write access. GitHub and the widgets never run the archive. For names on new texts, choose **Archive → Enable contact names** and allow Contacts access on that Mac.
 
 | Source | Contents |
 | --- | --- |

@@ -7,7 +7,7 @@ struct ArchiveMessage {
     let bytes: Data
     let receivedAt: String
 
-    init?(_ item: ArchiveItem) {
+    init?(_ item: ArchiveItem, lookup: ((String) -> String?)? = nil) {
         let record = item.record
         guard record.kind.rawValue == item.event.source.rawValue,
               (0..<253_402_300_800).contains(record.date.timeIntervalSince1970)
@@ -20,14 +20,26 @@ struct ArchiveMessage {
         date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
 
         let title = Self.label(record.title, fallback: "Archive")
-        let party = Self.label(record.correspondent, fallback: "Unknown")
+        let original = Self.label(record.correspondent, fallback: "Unknown")
+        // Only resolve participants, never a group title or a number in the
+        // message body. A group sender can change from one text to the next.
+        var contact: String?
+        let participant = record.isGroupMessage ? (record.outgoing ? nil : record.groupSender) : record.correspondent
+        if record.kind == .message, let number = participant, let name = lookup?(number) {
+            let display = Self.label(name, fallback: "")
+            let handle = Self.label(number, fallback: "")
+            if !display.isEmpty, !handle.isEmpty, display != handle {
+                contact = "\(display) (\(handle))"
+            }
+        }
+        let party = record.isGroupMessage ? original : (contact ?? original)
         // Keep a conversation's subject stable between incoming and outgoing
         // texts, edits and reactions. The source service appears in the body.
         let category = record.kind == .message ? "Messages" : title
         let thread = item.threadID.uuidString.lowercased()
         let parent = "<thread.\(thread)@inboxrelay.invalid>"
         let local = "Me <me@inboxrelay.invalid>"
-        let other = Self.encoded(party) + "\r\n <peer.\(thread)@inboxrelay.invalid>"
+        let other = Self.encoded(contact ?? original) + "\r\n <peer.\(thread)@inboxrelay.invalid>"
         let headers = [
             "Date: \(date.string(from: record.date))",
             "From: \(record.outgoing ? local : other)",

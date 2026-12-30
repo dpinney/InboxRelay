@@ -118,7 +118,8 @@ private extension HistoryRow {
         }
         return HistoryRecord(kind: .message, sourceID: id, conversationID: conversation, date: date,
                              outgoing: sent, correspondent: contact ?? "Unknown conversation", title: title,
-                             body: pieces.joined(separator: "\n\n"), incomplete: incomplete)
+                             body: pieces.joined(separator: "\n\n"), incomplete: incomplete,
+                             isGroupMessage: group, groupSender: group && !sent ? sender : nil)
     }
 }
 

@@ -2,14 +2,13 @@ import Foundation
 
 /// Widget links carry a fixed destination, never user input or a credential.
 enum MailboxRoute: String, CaseIterable, Identifiable, Sendable {
-    // The mailbox picker follows the card from left to right, then the unread badge.
-    case drafts, inbox, remindMe, unread
+    // The display-only Remind Me count intentionally has no URL or setup callback.
+    case drafts, inbox, unread
     var id: Self { self }
     var title: String {
         switch self {
         case .inbox: return "Inbox"
         case .drafts: return "Drafts"
-        case .remindMe: return "Remind Me"
         case .unread: return "Unread"
         }
     }
@@ -44,11 +43,8 @@ enum MailboxRoute: String, CaseIterable, Identifiable, Sendable {
         case .individual:
             name = "InboxRelay " + title
         case .mobile:
-            guard self != .remindMe else { return nil }
             name = "Mail" + title
         case .counts:
-            // The older Mail Counts shortcut treats unknown words as Inbox.
-            guard self != .remindMe else { return nil }
             #if os(macOS)
             name = "Mail Counts Mac"
             #else

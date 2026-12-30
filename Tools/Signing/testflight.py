@@ -55,6 +55,9 @@ def inspect_archive(archive, platform, base, team, number, profiles):
             rights = entitlements(target)
             require(rights.get("com.apple.security.app-sandbox") and
                     rights.get("com.apple.security.network.client"), "Missing Mac sandbox or network right.")
+            require(bool(rights.get("com.apple.security.personal-information.addressbook")) == (target == app)
+                    and bool(info.get("NSContactsUsageDescription")) == (target == app),
+                    "Contact lookup must be scoped to the Mac app.")
             if target == app:
                 require(rights.get("com.apple.security.files.user-selected.read-only") and
                         rights.get("com.apple.security.files.bookmarks.app-scope") and

@@ -47,5 +47,7 @@
 	<false/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>InboxRelay selects the mailbox you tap in Apple Mail.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>InboxRelay looks up phone numbers on this Mac to show the contact’s name and number in new text messages archived to your Fastmail account.</string>
 </dict>
 </plist>

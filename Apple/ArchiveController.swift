@@ -3,6 +3,7 @@ import AppKit
 import ArchiveEngine
 import ArchiveFastmail
 import ArchiveLedger
+import Contacts
 import Foundation
 import RelaySources
 import ServiceManagement
@@ -43,6 +44,8 @@ final class ArchiveController: ObservableObject {
         let username: String
         var plan: ArchivePlan?
         var enabled: Bool
+        // Older writers have no preference. A different destination must opt in again.
+        var contactNames: Bool?
     }
 
     private static let key = "archive.writer"
@@ -67,6 +70,9 @@ final class ArchiveController: ObservableObject {
     }
 
     @Published private var writer: Writer?
+    @Published private(set) var contactAccess = CNContactStore.authorizationStatus(for: .contacts)
+    @Published private(set) var requestingContacts = false
+    var contactNamesEnabled: Bool { writer?.contactNames == true && contactAccess == .authorized }
     @Published private(set) var inputs: [ArchiveKind: URL] = [:]
     @Published private(set) var report: ArchiveReport?
     @Published private(set) var preview: ArchiveReport?
@@ -122,6 +128,30 @@ final class ArchiveController: ObservableObject {
             }
         } catch { note = "Check InboxRelay under System Settings → Login Items." }
         login = SMAppService.mainApp.status == .enabled
+    }
+
+    func refreshContactAccess() {
+        contactAccess = CNContactStore.authorizationStatus(for: .contacts)
+    }
+
+    func setContactNames(_ enable: Bool) {
+        guard let account = writer?.account, !requestingContacts else { return }
+        requestingContacts = true
+        Task {
+            defer { requestingContacts = false }
+            refreshContactAccess()
+            if enable && contactAccess == .notDetermined {
+                _ = try? await CNContactStore().requestAccess(for: .contacts)
+                refreshContactAccess()
+            }
+            guard var next = writer, next.account == account,
+                  !enable || contactAccess == .authorized else { return }
+            next.contactNames = enable
+            do {
+                try SharedVault.write(next, Self.key)
+                writer = next
+            } catch { note = "Could not save the contact name preference. Check Keychain." }
+        }
     }
 
     func choose(_ kind: ArchiveKind) {
@@ -194,7 +224,8 @@ final class ArchiveController: ObservableObject {
             try Task.checkCancellation()
             let sameAccount = destination.accountID == writer?.account
             let next = Writer(token: token, account: destination.accountID, username: destination.username,
-                              plan: sameAccount ? writer?.plan : nil, enabled: false)
+                              plan: sameAccount ? writer?.plan : nil, enabled: false,
+                              contactNames: sameAccount ? writer?.contactNames : nil)
             try SharedVault.write(next, Self.key)
             if writer != nil && !sameAccount { since = nil; preview = nil; report = nil; lastRun = nil }
             writer = next
@@ -274,7 +305,8 @@ final class ArchiveController: ObservableObject {
         }
         let selected = ArchivePlan(inputs: plan.inputs, since: from)
         perform { [self] in
-            let destination = try await FastmailArchive.connect(token: writer.token)
+            let destination = try await FastmailArchive.connect(token: writer.token,
+                                                                includeContactNames: writer.contactNames == true)
             try Task.checkCancellation()
             let result = try await worker.run(selected, root: Self.root, expectedAccount: writer.account,
                                               destination: destination)

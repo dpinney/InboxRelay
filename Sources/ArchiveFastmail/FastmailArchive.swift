@@ -15,6 +15,7 @@ public struct FastmailArchive: ArchiveDestination {
     private let upload: URL
     private let archiveID: String
     private let client: Client
+    private let includeContactNames: Bool
 
     public enum Failure: LocalizedError {
         case token, mailboxes, network, rateLimit, invalidReply
@@ -30,13 +31,16 @@ public struct FastmailArchive: ArchiveDestination {
         }
     }
 
-    public static func connect(token: String) async throws -> FastmailArchive {
+    public static func connect(token: String, includeContactNames: Bool = false) async throws -> FastmailArchive {
         let session = Network()
-        return try await connect(token: token) { try await session.session.data(for: $0) }
+        return try await connect(token: token, includeContactNames: includeContactNames) {
+            try await session.session.data(for: $0)
+        }
     }
 
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
-    static func connect(token: String, transport: @escaping Transport) async throws -> FastmailArchive {
+    static func connect(token: String, includeContactNames: Bool = false,
+                        transport: @escaping Transport) async throws -> FastmailArchive {
         let credential = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !credential.isEmpty, credential.utf8.allSatisfy({ (33...126).contains($0) })
         else { throw Failure.token }
@@ -61,7 +65,8 @@ public struct FastmailArchive: ArchiveDestination {
               let rights = archive.myRights, rights.mayAddItems, rights.mayReadItems, rights.maySetSeen
         else { throw Failure.mailboxes }
         return FastmailArchive(accountID: account, username: session.username, api: api,
-                               upload: upload, archiveID: archive.id, client: client)
+                               upload: upload, archiveID: archive.id, client: client,
+                               includeContactNames: includeContactNames)
     }
 
     /// Filter text matching is server-defined. Fetch only identifiers and
@@ -94,7 +99,8 @@ public struct FastmailArchive: ArchiveDestination {
     public func store(_ item: ArchiveItem) async -> ArchiveLedger.Outcome {
         let expected = ArchiveItem(accountID: accountID, record: item.record)
         guard !Task.isCancelled, item.event == expected.event, item.threadID == expected.threadID,
-              let message = ArchiveMessage(item) else { return .failedBeforeWrite }
+              let message = ArchiveMessage(item, lookup: includeContactNames ? ContactNames.name(for:) : nil)
+        else { return .failedBeforeWrite }
         let blob: Upload
         do {
             blob = try await client.request(upload, body: message.bytes, contentType: "message/rfc822")

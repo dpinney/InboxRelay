@@ -40,10 +40,13 @@ public struct HistoryRecord: Sendable, Equatable {
     public let title: String
     public let body: String
     public let incomplete: Bool
+    public let isGroupMessage: Bool
+    public let groupSender: String?
 
     public init(kind: ArchiveKind, sourceID: String, conversationID: String,
                 date: Date, outgoing: Bool, correspondent: String,
-                title: String, body: String, incomplete: Bool = false) {
+                title: String, body: String, incomplete: Bool = false,
+                isGroupMessage: Bool = false, groupSender: String? = nil) {
         self.kind = kind
         self.sourceID = sourceID
         self.conversationID = conversationID
@@ -53,6 +56,8 @@ public struct HistoryRecord: Sendable, Equatable {
         self.title = title
         self.body = body
         self.incomplete = incomplete
+        self.isGroupMessage = isGroupMessage
+        self.groupSender = groupSender
     }
 }
 

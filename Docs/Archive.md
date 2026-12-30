@@ -25,6 +25,12 @@ InboxRelay copies the history this Mac can read into your own Fastmail account. 
 
 **Pause** cancels new work. A request already in flight may finish. Restarting with the original start time catches up the paused interval. Clearing the date starts from now. **Disconnect** removes the Mac writer’s local credential and saved plan. Revoke the token in Fastmail to invalidate it. Neither action deletes prior mail or local deduplication records.
 
+## Contact names on new texts
+
+With Messages selected and the archive account connected, choose **Archive → Enable contact names** on the Mac and allow Contacts access. You can do this while the archive is running. Use **Include contact names in texts** to turn matching on or off. A different archive account starts with the setting off.
+
+The Mac looks up the number locally when preparing a new text copy. A unique match appears as **Alex Rivera (+16175550123)** in the direct conversation subject and in From for incoming texts or To for outgoing texts. In a group, only the incoming sender label changes. Unknown and ambiguous numbers keep their original labels. Without permission, archiving continues with the original labels. Only the matching name is added to the copy saved in Fastmail. Existing copies stay unchanged. A change of subject can start a new thread in a mail client.
+
 ## What reaches Fastmail
 
 | Event | Archived copy |

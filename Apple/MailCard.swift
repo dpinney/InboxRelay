@@ -1,5 +1,15 @@
+import AppIntents
 import Foundation
 import SwiftUI
+
+/// An unlinked area in a widget opens the host by default. Consume the tap
+/// without launching the app, calling Shortcuts, or changing any data.
+struct ReminderCountIntent: AppIntent {
+    static var title: LocalizedStringResource { "Remind Me Count" }
+    static var isDiscoverable: Bool { false }
+    static var openAppWhenRun: Bool { false }
+    func perform() async throws -> some IntentResult { .result() }
+}
 
 /// Shared by the medium widget and the in-app preview. The timeline provides
 /// the display time, so relative freshness never depends on a live clock here.
@@ -38,8 +48,7 @@ struct MailCard: View {
                 rule
                 tile(.inbox, "tray.fill", blue, snapshot.inbox)
                 rule
-                tile(.remindMe, "clock.fill", amber,
-                     snapshot.reminderCount, partial: snapshot.reminderPartial)
+                reminderTile.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             HStack(spacing: 6) {
                 stamp("Fastmail", snapshot.mailDate)
@@ -90,10 +99,27 @@ struct MailCard: View {
     }
 
     @ViewBuilder
+    private var reminderTile: some View {
+        let content = cell("Remind Me", "clock.fill", amber, snapshot.reminderCount,
+                           partial: snapshot.reminderPartial)
+        if widgetLinks {
+            Button(intent: ReminderCountIntent()) { content }
+                .buttonStyle(.plain)
+                .accessibilityRepresentation { content }
+        } else {
+            content
+        }
+    }
+
     private func tile(_ route: MailboxRoute, _ symbol: String, _ tint: Color,
+                      _ value: Int?) -> some View {
+        destination(route) { cell(route.title, symbol, tint, value) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func cell(_ title: String, _ symbol: String, _ tint: Color,
                       _ value: Int?, partial: Bool = false) -> some View {
-        let title = route.title
-        let cell = VStack(spacing: 2) {
+        VStack(spacing: 2) {
             Text(value.map { $0.formatted() } ?? "—")
                 .font(.system(size: 38, weight: .semibold, design: .rounded))
                 .minimumScaleFactor(0.36)
@@ -109,9 +135,6 @@ struct MailCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("\(title), \(value?.formatted() ?? "unavailable")\(partial ? ", partial estimate" : "")"))
         .privacySensitive()
-
-        destination(route) { cell }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder

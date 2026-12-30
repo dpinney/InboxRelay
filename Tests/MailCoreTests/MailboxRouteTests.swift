@@ -5,14 +5,14 @@ import XCTest
 final class MailboxRouteTests: XCTestCase {
     func testMailboxPickerOrderAndDestinations() {
         let routes = MailboxRoute.allCases
-        XCTAssertEqual(routes.map(\.title), ["Drafts", "Inbox", "Remind Me", "Unread"])
+        XCTAssertEqual(routes.map(\.title), ["Drafts", "Inbox", "Unread"])
         XCTAssertEqual(routes.map { $0.widgetURL.absoluteString }, [
-            "inboxrelay://drafts", "inboxrelay://inbox", "inboxrelay://remindme", "inboxrelay://unread"
+            "inboxrelay://drafts", "inboxrelay://inbox", "inboxrelay://unread"
         ])
     }
 
-    func testEachTileHasItsOwnRouteAndOneShotLaunch() throws {
-        XCTAssertEqual(Set(MailboxRoute.allCases.map(\.widgetURL)).count, 4)
+    func testEachActiveLinkHasItsOwnRouteAndOneShotLaunch() throws {
+        XCTAssertEqual(Set(MailboxRoute.allCases.map(\.widgetURL)).count, 3)
         for route in MailboxRoute.allCases {
             let open = try XCTUnwrap(MailboxRoute(widgetURL: route.widgetURL))
             XCTAssertEqual(open, route)
@@ -22,7 +22,14 @@ final class MailboxRouteTests: XCTestCase {
             XCTAssertEqual(queue.take(active: true), route)
             XCTAssertNil(queue.take(active: true))
         }
-        XCTAssertEqual(MailboxRoute(widgetURL: URL(string: "inboxrelay://remindMe/")!), .remindMe)
+    }
+
+    func testRetiredRemindMeLinksAndShortcutCallbacksAreIgnored() throws {
+        for path in ["remindme", "remindMe/", "setup/remindMe", "setup/remindMe?errorMessage=missing"] {
+            let url = try XCTUnwrap(URL(string: "inboxrelay://" + path))
+            XCTAssertNil(MailboxRoute(widgetURL: url))
+            XCTAssertNil(MailboxRoute(failedShortcut: url))
+        }
     }
 
     func testStrictInputAndNoCallbackLoop() {
@@ -49,10 +56,8 @@ final class MailboxRouteTests: XCTestCase {
                                    "x-error":route.failureURL.absoluteString])
             XCTAssertNil(route.shortcut(.appleMail))
         }
-        XCTAssertNil(MailboxRoute.remindMe.shortcut(.counts))
-        XCTAssertNil(MailboxRoute.remindMe.shortcut(.mobile))
         XCTAssertTrue(MailboxRoute.drafts.shortcut(.mobile)!.absoluteString.contains("name=MailDrafts&"))
         XCTAssertTrue(MailboxRoute.drafts.shortcut(.counts)!.absoluteString.contains("text=Drafts&"))
-        XCTAssertTrue(MailboxRoute.remindMe.shortcut(.individual)!.absoluteString.contains("name=InboxRelay%20Remind%20Me&"))
+        XCTAssertTrue(MailboxRoute.unread.shortcut(.individual)!.absoluteString.contains("name=InboxRelay%20Unread&"))
     }
 }
