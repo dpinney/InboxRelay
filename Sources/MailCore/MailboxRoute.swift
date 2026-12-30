@@ -2,7 +2,8 @@ import Foundation
 
 /// Widget links carry a fixed destination, never user input or a credential.
 enum MailboxRoute: String, CaseIterable, Identifiable, Sendable {
-    case inbox, drafts, remindMe, unread
+    // The mailbox picker follows the card from left to right, then the unread badge.
+    case drafts, inbox, remindMe, unread
     var id: Self { self }
     var title: String {
         switch self {

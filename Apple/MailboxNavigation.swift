@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 #if os(macOS)
 import AppKit
+import CoreGraphics
 #else
 import UIKit
 #endif
@@ -9,21 +10,35 @@ import UIKit
 #if os(macOS)
 @MainActor
 private enum MacMailbox {
-    // The only target is Mail. Every AppleScript expression is a literal,
-    // independent of the incoming URL, account settings and message data.
-    static func open(_ folder: MailboxRoute) -> String? {
-        let target: String
+    static var permissionHint: String {
+        if #available(macOS 27.3, *) {
+            return "In System Settings → Privacy & Security → System & App Protection Override, allow InboxRelay to control Mail if offered. Then retry Remind Me. You can also open Mail and press ⌘5 yourself."
+        }
+        return "To let InboxRelay send ⌘5 to Mail, enable InboxRelay under System Settings → Privacy & Security → Accessibility, then retry. You can also open Mail and press ⌘5 yourself."
+    }
+
+    // The only Apple Events target is Mail. The smart Remind Me view isn't a
+    // named mailbox. Bring the viewer forward before invoking its favorite.
+    static func open(_ folder: MailboxRoute) async -> String? {
+        let selection: String
         switch folder {
-        case .inbox: target = "inbox"
-        case .drafts: target = "drafts mailbox"
-        case .remindMe: target = "mailbox \"Remind Me\""
-        case .unread: target = "mailbox \"Unread\""
+        case .inbox: selection = "set selected mailboxes of message viewer 1 to {inbox}"
+        case .drafts: selection = "set selected mailboxes of message viewer 1 to {drafts mailbox}"
+        case .unread: selection = "set selected mailboxes of message viewer 1 to {mailbox \"Unread\"}"
+        case .remindMe:
+            guard CGPreflightPostEventAccess() || CGRequestPostEventAccess() else { return permissionHint }
+            selection = """
+            try
+                set viewerWindow to window of message viewer 1
+                set miniaturized of viewerWindow to false
+                set index of viewerWindow to 1
+            end try
+            """
         }
         let source = """
         tell application id "com.apple.mail"
             if (count of message viewers) is 0 then make new message viewer
-            set destinationMailbox to \(target)
-            set selected mailboxes of message viewer 1 to {destinationMailbox}
+            \(selection)
             activate
             return true
         end tell
@@ -31,14 +46,43 @@ private enum MacMailbox {
         var error: NSDictionary?
         guard let script = NSAppleScript(source: source) else { return "Couldn’t start Mail automation." }
         let result = script.executeAndReturnError(&error)
-        if result != nil && error == nil { return nil }
+        if result != nil && error == nil {
+            if folder == .remindMe { return await openFavorite() }
+            return nil
+        }
         if (error?[NSAppleScript.errorNumber] as? NSNumber)?.intValue == -1743 {
             return "Allow InboxRelay to control Mail in System Settings → Privacy & Security → Automation, then try again."
         }
-        if folder == .remindMe || folder == .unread {
-            return "Mail didn’t expose the \(folder.title) smart mailbox to automation. Open it in Mail’s sidebar, or assign a shortcut below."
+        if folder == .unread {
+            return "Mail didn’t expose Unread to automation. Open it in Mail’s sidebar, or assign a shortcut below."
         }
-        return "Mail couldn’t select \(folder.title). Check that your account is enabled in Mail and allow InboxRelay under Privacy & Security → Automation."
+        return "Mail couldn’t open \(folder.title). Check that your account is enabled in Mail and allow InboxRelay under Privacy & Security → Automation."
+    }
+
+    private static func openFavorite() async -> String? {
+        let retry = "Couldn’t send ⌘5 safely. Open Mail, release any modifier keys and try again."
+        guard let mail = NSRunningApplication.runningApplications(withBundleIdentifier: MailFavorite.bundleID)
+            .first(where: { !$0.isTerminated && $0.activationPolicy == .regular }) else { return retry }
+        let pid = mail.processIdentifier
+        // Activation is asynchronous, particularly on cold launch or a Space
+        // change. Stop if focus moves elsewhere or a newer tap supersedes us.
+        for _ in 0..<50 {
+            if Task.isCancelled { return nil }
+            let front = NSWorkspace.shared.frontmostApplication
+            if front?.processIdentifier == pid { break }
+            if let front, front.processIdentifier != NSRunningApplication.current.processIdentifier { return retry }
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !Task.isCancelled else { return nil }
+        guard let keys = MailFavorite.keyPair(), !mail.isTerminated else { return retry }
+        let front = NSWorkspace.shared.frontmostApplication
+        guard MailFavorite.canPost(to: pid, frontPID: front?.processIdentifier, bundleID: front?.bundleIdentifier,
+                                   allowed: CGPreflightPostEventAccess(),
+                                   held: CGEventSource.flagsState(.combinedSessionState)) else { return retry }
+        keys.down.postToPid(pid)
+        keys.up.postToPid(pid)
+        return nil
     }
 }
 #else
@@ -60,7 +104,10 @@ struct MailboxHost<Content: View>: View {
     @AppStorage("mailboxMode.v2") private var savedMode = ""
     @AppStorage("mailboxShortcutReady.v1") private var installed = false
     @State private var queue = MailboxQueue()
-    @State private var selected = MailboxRoute.inbox
+    @State private var selected = MailboxRoute.drafts
+    #if os(macOS)
+    @State private var mailTask: Task<Void, Never>?
+    #endif
     @State private var problem: String?
     @State private var configuring = false
     @State private var exporting = false
@@ -97,6 +144,9 @@ struct MailboxHost<Content: View>: View {
     }
 
     private func select(_ route: MailboxRoute) {
+        #if os(macOS)
+        mailTask?.cancel()
+        #endif
         selected = route
         problem = nil
         queue.enqueue(route)
@@ -113,10 +163,14 @@ struct MailboxHost<Content: View>: View {
     private func deliver(active: Bool) {
         guard !configuring, let route = queue.take(active: active) else { return }
         #if os(macOS)
-        if mode == .appleMail {
-            if let issue = MacMailbox.open(route) {
-                problem = issue
-                configuring = true
+        if mode == .appleMail || MailFavorite.handles(route, mode: mode) {
+            mailTask?.cancel()
+            mailTask = Task { @MainActor in
+                guard !Task.isCancelled else { return }
+                if let issue = await MacMailbox.open(route), !Task.isCancelled {
+                    problem = issue
+                    configuring = true
+                }
             }
             return
         }
@@ -175,9 +229,20 @@ struct MailboxHost<Content: View>: View {
                     }
                 }
                 #else
-                if mode == .appleMail {
+                if mode == .appleMail || MailFavorite.handles(selected, mode: mode) {
                     Section {
-                        Text("Allow InboxRelay to control Mail when macOS asks. Some smart mailboxes are available only in Mail’s sidebar.")
+                        if selected == .remindMe {
+                            Text("Remind Me uses ⌘5 in Apple Mail. Keep Remind Me fifth in Mail’s Favorites. macOS may ask to allow InboxRelay to send keyboard events.")
+                            if problem != nil {
+                                Button("Open Privacy & Security") {
+                                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("Allow InboxRelay to control Mail when macOS asks. Some versions of Mail show Unread only in the sidebar.")
+                        }
                         if problem != nil {
                             Button("Open Mail") {
                                 if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.mail") {
@@ -193,7 +258,11 @@ struct MailboxHost<Content: View>: View {
                         Text("Use only if you created a shortcut called InboxRelay \(selected.title) with Mail’s Open Mailbox action.")
                     }
                 } else if mode == .counts || mode == .mobile {
-                    Section { Text("These older shortcuts support Inbox, Drafts and Unread only.") }
+                    #if os(macOS)
+                    Section { Text("Mail Counts handles Drafts, Inbox and Unread. Remind Me uses ⌘5 in Mail.") }
+                    #else
+                    Section { Text("These older shortcuts support Drafts, Inbox and Unread only.") }
+                    #endif
                 }
                 Section {
                     Button(mode == .bundled && !installed ? "I added it · Open \(selected.title)" : "Open \(selected.title)") {
@@ -202,7 +271,9 @@ struct MailboxHost<Content: View>: View {
                         queue.enqueue(selected)
                         configuring = false
                     }
+                    #if os(iOS)
                     .disabled((mode == .counts || mode == .mobile) && selected == .remindMe)
+                    #endif
                 }
             }
             .formStyle(.grouped)

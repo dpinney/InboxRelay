@@ -2,7 +2,7 @@
 
 [![Swift tests and Apple builds](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml/badge.svg)](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml)
 
-InboxRelay is a native SwiftUI app and medium WidgetKit widget for iPhone and Mac. It shows Inbox, Drafts and Apple Mail’s Remind Me, with a separate unread badge. The Mac can supply the reminder count to the phone through iCloud. It can also archive synced texts, call history and available voicemail transcripts to Fastmail.
+InboxRelay is a native SwiftUI app and medium WidgetKit widget for iPhone and Mac. From left to right, it shows Drafts, Inbox and Apple Mail’s Remind Me, with a separate unread badge. The Mac can supply the reminder count to the phone through iCloud. It can also archive synced texts, call history and available voicemail transcripts to Fastmail.
 
 ![InboxRelay in light and dark mode with example counts](Docs/MailCard.png)
 
@@ -27,8 +27,8 @@ For your own installable builds, [set up GitHub signing](Docs/Signing.md). The s
 
 | Indicator | Source | Behavior |
 | --- | --- | --- |
-| Inbox and Drafts | Fastmail JMAP on each device | Message counts for the primary account. No sender, subject or body is requested. |
-| Unread | Inbox and Drafts | Counts each unread message once, excluding messages with the seen or draft flag. A reminder can refer to the same message, so the three large counts should never be summed. |
+| Drafts and Inbox | Fastmail JMAP on each device | Message counts for the primary account. No sender, subject or body is requested. |
+| Unread | Drafts and Inbox | Counts each unread message once, excluding messages with the seen or draft flag. A reminder can refer to the same message, so the three large counts should never be summed. |
 | Remind Me | Apple Mail’s local index on one Mac | Includes all locally indexed accounts. No access to the iPhone Mail store is needed. The phone sees a count, timestamp and completeness flag when sharing is enabled. |
 
 The two time stamps are independent. A dash means unavailable. A partial result has incomplete metadata. Stale means that the sample is at least an hour old. A partial zero never replaces a previously verified reading. WidgetKit chooses the actual refresh cadence. The widget requests updates after 15 minutes.
@@ -60,9 +60,13 @@ Use Xcode with support for your phone, a paid Apple Developer team, iOS 17 or ne
 
 ### Opening Apple Mail
 
-Tap a count on the widget or in the app. Both use the same destinations. The unread badge opens Mail’s Unread view when available. The displayed number counts only Inbox and Drafts. Apple Mail’s combined views can include other accounts and folders.
+Tap a count on the widget or in the app. Both use the same destinations. The unread badge opens Mail’s Unread view when available. The displayed number counts only Drafts and Inbox. Apple Mail’s combined views can include other accounts and folders.
 
-**Mac.** Tap Inbox or Drafts and allow InboxRelay to control Mail when prompted. The Mac host selects the mailbox directly. No shortcut is required for those two folders. Only the Mac host requests automation access to Mail. To review access, open System Settings → Privacy & Security → Automation. Some versions of Mail do not expose Remind Me or Unread to automation. If selection fails, use the Mail sidebar or configure a shortcut in Mailbox taps.
+**Mac.** Use **Mailbox taps → Mail automation**. Allow InboxRelay to control Apple Mail when prompted. Drafts and Inbox use Mail’s built-in mailbox selection. If Mail doesn’t expose Unread to automation, use the sidebar or an individual shortcut.
+
+**Remind Me on Mac.** Verify that **Mailbox → Go to Favorite Mailbox** shows ⌘5 for Remind Me. Keep it fifth in Favorites. InboxRelay brings up a Mail viewer and sends ⌘5 only to Mail while it’s frontmost. The legacy Mail Counts Mac method also uses this route for Remind Me. A custom individual shortcut still takes precedence if selected.
+
+On the first tap, macOS may ask for permission to send keyboard events. Check **System Settings → Privacy & Security** under **Accessibility** or **System & App Protection Override**, depending on your version. Choose Mail alone when offered. Retry the tap after granting access. If macOS blocks the event, use **Open Mail** and press ⌘5 manually. Mail doesn’t report the resulting smart mailbox to InboxRelay. Test from another folder with Mail already open and again after quitting Mail.
 
 **iPhone.** On the first tap, choose **Save InboxRelay Mail to Files**. Open the saved file in Files, tap **Add Shortcut** and keep the name **InboxRelay Mail**. You can also [download the same signed shortcut](https://github.com/dpinney/InboxRelay/raw/refs/heads/main/Apple/InboxRelay%20Mail.shortcut). Select **Remind Me** when prompted if Apple Mail offers it. Return to InboxRelay → Mailbox taps and choose **I added it** to test the selected folder. After setup, iOS can briefly show InboxRelay and Shortcuts before Mail opens. The shortcut receives only the selected folder name. It contains no email account info or token.
 

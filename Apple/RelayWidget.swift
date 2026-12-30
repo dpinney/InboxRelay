@@ -60,7 +60,7 @@ struct RelayWidget: Widget {
                 .containerBackground(for: .widget) { Color.clear }
         }
         .configurationDisplayName("InboxRelay")
-        .description("Fastmail Inbox and Drafts, plus Remind Me from Apple Mail on your Mac.")
+        .description("Fastmail Drafts and Inbox, plus Remind Me from Apple Mail on your Mac.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }

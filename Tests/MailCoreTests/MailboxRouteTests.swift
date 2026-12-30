@@ -3,6 +3,14 @@ import XCTest
 @testable import MailCore
 
 final class MailboxRouteTests: XCTestCase {
+    func testMailboxPickerOrderAndDestinations() {
+        let routes = MailboxRoute.allCases
+        XCTAssertEqual(routes.map(\.title), ["Drafts", "Inbox", "Remind Me", "Unread"])
+        XCTAssertEqual(routes.map { $0.widgetURL.absoluteString }, [
+            "inboxrelay://drafts", "inboxrelay://inbox", "inboxrelay://remindme", "inboxrelay://unread"
+        ])
+    }
+
     func testEachTileHasItsOwnRouteAndOneShotLaunch() throws {
         XCTAssertEqual(Set(MailboxRoute.allCases.map(\.widgetURL)).count, 4)
         for route in MailboxRoute.allCases {

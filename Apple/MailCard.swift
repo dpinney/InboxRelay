@@ -34,9 +34,9 @@ struct MailCard: View {
         VStack(spacing: 4) {
             header
             HStack(spacing: 0) {
-                tile(.inbox, "tray.fill", blue, snapshot.inbox)
-                rule
                 tile(.drafts, "square.and.pencil", .teal, snapshot.drafts)
+                rule
+                tile(.inbox, "tray.fill", blue, snapshot.inbox)
                 rule
                 tile(.remindMe, "clock.fill", amber,
                      snapshot.reminderCount, partial: snapshot.reminderPartial)
@@ -70,7 +70,7 @@ struct MailCard: View {
             Spacer(minLength: 0)
             if let unread = snapshot.unread {
                 destination(.unread) {
-                    Text("\(unread.formatted()) unread in Inbox + Drafts")
+                    Text("\(unread.formatted()) unread in Drafts + Inbox")
                         .font(.system(size: 12, weight: .semibold))
                         .minimumScaleFactor(0.72)
                         .foregroundStyle(blue)
