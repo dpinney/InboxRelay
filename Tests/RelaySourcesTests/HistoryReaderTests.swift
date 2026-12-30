@@ -98,6 +98,29 @@ final class HistoryReaderTests: XCTestCase {
         XCTAssertFalse(items.contains { $0.body.contains("Private text") })
     }
 
+    func testMessageVersionsAcceptNumericStorageAndSkipUnreadableFlags() throws {
+        let file = try store("""
+            CREATE TABLE message (guid, date, is_from_me, text, attributedBody, subject, date_edited, date_retracted);
+            INSERT INTO message VALUES
+                ('sent',800000000,1,'Normal',NULL,NULL,NULL,NULL),
+                ('gone',800000001,0,'Old',\(hex(attributed("Old"))),'Private subject',0,25.0),
+                ('fractional',800000002,1,'Old',NULL,NULL,0,25.5),
+                ('edit',800000003,0,'Old',\(hex(attributed("Current"))),NULL,7.5,0.0),
+                ('precise',800000004,1,'Old',NULL,NULL,0,800000004000000001),
+                ('bad',800000005,1,'Old',NULL,NULL,0,'unreadable'),
+                ('invalid',800000006,0,'Old',NULL,NULL,-1,0),
+                ('last',800000007,1,'Last',NULL,NULL,0.0,0.0);
+            """)
+        let page = try scan(.message, file)
+        XCTAssertEqual(page.skipped, 2)
+        XCTAssertEqual(page.records.map(\.sourceID), [
+            "sent", "gone/retracted-25", "fractional/retracted-25.5",
+            "edit/edit-7.5", "precise/retracted-800000004000000001", "last"
+        ])
+        XCTAssertFalse(page.records.contains { $0.body.contains("Old") || $0.body.contains("Private subject") })
+        XCTAssertTrue(page.records.contains { $0.sourceID == "edit/edit-7.5" && $0.body.contains("Current") })
+    }
+
     func testPageCursorAdvancesOverSkippedRowsAndHonorsCutoff() throws {
         let file = try store("""
             CREATE TABLE message (guid, date, is_from_me, text, is_sent, is_spam);
