@@ -36,6 +36,9 @@ struct MailCard: View {
     private var blue: Color {
         dark ? Color(red: 0.50, green: 0.77, blue: 1) : Color(red: 0.02, green: 0.34, blue: 0.73)
     }
+    private var teal: Color {
+        dark ? .teal : Color(red: 0, green: 0.47, blue: 0.50)
+    }
     private var amber: Color {
         dark ? Color(red: 1, green: 0.76, blue: 0.41) : Color(red: 0.62, green: 0.30, blue: 0.02)
     }
@@ -44,7 +47,7 @@ struct MailCard: View {
         VStack(spacing: 4) {
             header
             HStack(spacing: 0) {
-                tile(.drafts, "square.and.pencil", .teal, snapshot.drafts)
+                tile(.drafts, "square.and.pencil", teal, snapshot.drafts)
                 rule
                 tile(.inbox, "tray.fill", blue, snapshot.inbox)
                 rule
