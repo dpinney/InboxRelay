@@ -91,7 +91,16 @@ public struct FastmailArchive: ArchiveDestination {
         else { throw Failure.invalidReply }
         // RFC 8621 §4.1.2.5 drops the angle brackets.
         let wanted = String(event.messageID.dropFirst().dropLast())
-        return list.contains { $0.messageId == [wanted] }
+        if list.contains(where: { $0.messageId == [wanted] }) { return true }
+        // A fuzzy hit is safe to dismiss only when we can read its ID.
+        // Otherwise leave the item queued for a fresh check before import.
+        let invalid = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>"))
+        for candidate in list {
+            guard let values = candidate.messageId, values.count == 1,
+                  let id = values.first, !id.isEmpty, id.rangeOfCharacter(from: invalid) == nil
+            else { throw Failure.invalidReply }
+        }
+        return false
     }
 
     /// A timed-out upload can leave an unreferenced blob but cannot create
