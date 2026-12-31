@@ -27,8 +27,10 @@ private enum MacMailbox {
         """
         var error: NSDictionary?
         guard let script = NSAppleScript(source: source) else { return "Couldn’t start Mail automation." }
-        let result = script.executeAndReturnError(&error)
-        if result != nil && error == nil { return nil }
+        // Xcode imports a nonoptional descriptor. Check the supplied
+        // error dictionary before reporting success.
+        _ = script.executeAndReturnError(&error)
+        if error == nil { return nil }
         if (error?[NSAppleScript.errorNumber] as? NSNumber)?.intValue == -1743 {
             return "Allow InboxRelay to control Mail in System Settings → Privacy & Security → Automation, then try again."
         }

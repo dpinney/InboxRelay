@@ -37,9 +37,13 @@ def smoke(app, device, runtime):
     print(f"Creating disposable simulator: {device} on {runtime}", flush=True)
     udid = str(uuid.UUID(simctl("create", "InboxRelay CI", device, runtime))).upper()
     try:
-        simctl("bootstatus", udid, "-b", timeout=240)
-        simctl("install", udid, app)
-        output = simctl("launch", udid, bundle)
+        simctl("bootstatus", udid, "-b", timeout=420)
+        # SpringBoard can finish booting before the installation service
+        # is ready on a fresh runtime.
+        print("Simulator booted. Installing app and widget.", flush=True)
+        simctl("install", udid, app, timeout=300)
+        print("Install complete. Launching InboxRelay.", flush=True)
+        output = simctl("launch", udid, bundle, timeout=120)
         match = re.search(rf"^{re.escape(bundle)}:\s*([1-9]\d*)\s*$", output, re.MULTILINE)
         if not match:
             raise SystemExit(f"Missing app PID in simctl launch result: {output}")
@@ -56,10 +60,13 @@ def smoke(app, device, runtime):
             raise SystemExit("InboxRelayPhone exited or crashed during launch")
         print("Release app launched and remained running on a fresh iPhone simulator.")
     finally:
-        try:
-            simctl("shutdown", udid, check=False)
-        finally:
-            simctl("delete", udid)
+        # The entire runner is disposable. Preserve any original failure
+        # and still try deletion if CoreSimulator hangs during shutdown.
+        for action in ("shutdown", "delete"):
+            try:
+                simctl(action, udid, timeout=45)
+            except (subprocess.SubprocessError, OSError):
+                print(f"::warning::Simulator {action} delayed on the temporary runner.")
 
 
 def main():
