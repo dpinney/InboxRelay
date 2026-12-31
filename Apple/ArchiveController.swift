@@ -46,6 +46,7 @@ final class ArchiveController: ObservableObject {
         var enabled: Bool
         // Older writers have no preference. A different destination must opt in again.
         var contactNames: Bool?
+        var shareStatus: Bool?
     }
 
     private static let key = "archive.writer"
@@ -154,6 +155,29 @@ final class ArchiveController: ObservableObject {
         }
     }
 
+    #if !INBOXRELAY_STANDALONE
+    var sharingStatus: Bool { writer?.shareStatus == true }
+
+    func changeStatusSharing(_ enabled: Bool) {
+        guard !busy, var next = writer, enabled != sharingStatus else { return }
+        next.shareStatus = enabled
+        do {
+            try SharedVault.write(next, Self.key)
+            writer = next
+            if !enabled { RelayBridge.shareCheckIn(nil) }
+            else if next.enabled { run() }
+            else { publish(.paused) }
+        } catch { note = "Could not save the archive sharing preference. Check Keychain." }
+    }
+    #endif
+
+    private func publish(_ state: RelayCheckIn.State) {
+        #if !INBOXRELAY_STANDALONE
+        guard sharingStatus else { return }
+        RelayBridge.shareCheckIn(RelayCheckIn(state: state, asOf: Date()))
+        #endif
+    }
+
     func choose(_ kind: ArchiveKind) {
         guard !enabled, !busy else { return }
         let panel = NSOpenPanel()
@@ -225,8 +249,12 @@ final class ArchiveController: ObservableObject {
             let sameAccount = destination.accountID == writer?.account
             let next = Writer(token: token, account: destination.accountID, username: destination.username,
                               plan: sameAccount ? writer?.plan : nil, enabled: false,
-                              contactNames: sameAccount ? writer?.contactNames : nil)
+                              contactNames: sameAccount ? writer?.contactNames : nil,
+                              shareStatus: sameAccount ? writer?.shareStatus : nil)
             try SharedVault.write(next, Self.key)
+            #if !INBOXRELAY_STANDALONE
+            if sharingStatus && !sameAccount { RelayBridge.shareCheckIn(nil) }
+            #endif
             if writer != nil && !sameAccount { since = nil; preview = nil; report = nil; lastRun = nil }
             writer = next
         }
@@ -236,6 +264,9 @@ final class ArchiveController: ObservableObject {
         guard !busy, !enabled else { return }
         do {
             try SharedVault.remove(Self.key)
+            #if !INBOXRELAY_STANDALONE
+            if sharingStatus { RelayBridge.shareCheckIn(nil) }
+            #endif
             #if INBOXRELAY_TESTFLIGHT
             folders.removeAll()
             for kind in ArchiveKind.allCases { UserDefaults.standard.removeObject(forKey: kind.bookmarkKey) }
@@ -288,8 +319,14 @@ final class ArchiveController: ObservableObject {
         next.enabled = false
         writer = next
         preview = nil
-        do { try SharedVault.write(next, Self.key); note = "Paused. A copy already in flight can still finish." }
-        catch { note = "Paused for this session only. Revoke the token or disconnect before quitting." }
+        do {
+            try SharedVault.write(next, Self.key)
+            note = "Paused. A copy already in flight can still finish."
+            publish(.paused)
+        } catch {
+            note = "Paused for this session only. Revoke the token or disconnect before quitting."
+            publish(.needsAttention)
+        }
     }
 
     func run(manual: Bool = false) {
@@ -305,6 +342,12 @@ final class ArchiveController: ObservableObject {
         }
         let selected = ArchivePlan(inputs: plan.inputs, since: from)
         perform { [self] in
+            // A failure before the first database read must supersede a
+            // previous good check. Never overwrite a pause after cancellation.
+            var check: RelayCheckIn.State = .needsAttention
+            defer {
+                if enabled && !Task.isCancelled { publish(check) }
+            }
             let destination = try await FastmailArchive.connect(token: writer.token,
                                                                 includeContactNames: writer.contactNames == true)
             try Task.checkCancellation()
@@ -324,9 +367,14 @@ final class ArchiveController: ObservableObject {
             } else if !result.review.isEmpty {
                 note = "Review unconfirmed copies. A failed or interrupted import needs verification before retrying."
             } else if result.sources.values.contains(where: { $0.limited }) {
+                check = .catchingUp
                 note = "Catching up. The next batch runs automatically."
             } else if let queued = result.totals?.queued, queued > 0 {
                 note = "\(queued) still queued. Check source availability and the selected date range."
+            } else if result.sources.values.contains(where: { $0.skipped > 0 }) {
+                note = "Some records could not be read. Check the selected sources."
+            } else if result.complete {
+                check = .checked
             }
         }
     }

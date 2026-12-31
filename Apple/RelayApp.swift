@@ -43,6 +43,10 @@ final class RelayState: ObservableObject {
     @Published var connected = RelayBridge.connected()
     @Published var busy = false
     @Published var status: String?
+    private var refreshPolicy = MailRefreshPolicy()
+    #if os(iOS)
+    @Published private(set) var checkIn = RelayBridge.archiveCheckIn()
+    #endif
     #if os(macOS)
     #if INBOXRELAY_TESTFLIGHT
     private let mailBookmark = "mailData.bookmark"
@@ -90,24 +94,41 @@ final class RelayState: ObservableObject {
     func update(reload: Bool = true) {
         snapshot = RelayBridge.snapshot()
         connected = RelayBridge.connected()
+        #if os(iOS)
+        checkIn = RelayBridge.archiveCheckIn()
+        #endif
         #if !INBOXRELAY_STANDALONE
         if reload { WidgetCenter.shared.reloadTimelines(ofKind: RelayBridge.kind) }
         #endif
     }
 
+    func refreshIfNeeded(activating: Bool) async {
+        // First pick up any newer widget sample and iCloud changes.
+        update(reload: false)
+        guard !busy, refreshPolicy.shouldRefresh(connected: connected, mailDate: snapshot.mailDate,
+                                                activating: activating) else { return }
+        await refresh()
+    }
+
     func refresh(_ newToken: String? = nil) async {
-        guard !busy else { return }
+        guard !busy, !Task.isCancelled else { return }
         busy = true
+        refreshPolicy.recordAttempt()
         defer { busy = false }
         do {
             if let newToken { _ = try await RelayBridge.connect(token: newToken) }
             else { _ = try await RelayBridge.refresh() }
             status = nil
-        } catch { status = error.localizedDescription }
-        update()
+            update()
+        } catch {
+            if !Task.isCancelled { status = error.localizedDescription }
+            // Don't trigger a second fetch from WidgetKit on a network error.
+            update(reload: false)
+        }
     }
 
     func disconnect() {
+        guard !busy else { return }
         do { try RelayBridge.disconnect(); status = nil }
         catch { status = error.localizedDescription }
         update()
@@ -304,9 +325,12 @@ private struct RelayHome: View {
                         #endif
                         Task { await state.refresh() }
                     } label: { Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
+                    .keyboardShortcut("r", modifiers: .command)
                     .disabled(state.busy)
                 }
-                MailCard(snapshot: state.snapshot, now: Date(), onSelect: select)
+                TimelineView(.everyMinute) { tick in
+                    MailCard(snapshot: state.snapshot, now: tick.date, onSelect: select)
+                }
                     .frame(height: 165)
                     .overlay(RoundedRectangle(cornerRadius: 22).stroke(.secondary.opacity(0.16)))
                 #if INBOXRELAY_STANDALONE
@@ -317,6 +341,10 @@ private struct RelayHome: View {
                 fastmail
                 Divider()
                 reminders
+                #if os(iOS)
+                Divider()
+                archiveStatus
+                #endif
                 Divider()
                 Button(action: configure) {
                     Label("Mailbox taps", systemImage: "arrow.up.forward.app")
@@ -325,14 +353,26 @@ private struct RelayHome: View {
             .padding(20).frame(maxWidth: 540)
         }
         .frame(maxWidth: .infinity)
-        .onChange(of: phase, initial: true) { _, next in
-            if next == .active {
-                state.update(reload: false)
+        #if os(iOS)
+        .refreshable { await state.refresh() }
+        #endif
+        .task(id: phase) {
+            guard phase == .active else { return }
+            var activating = true
+            while !Task.isCancelled {
+                if !replacing && !removing {
+                    await state.refreshIfNeeded(activating: activating)
+                }
+                activating = false
+                do { try await Task.sleep(for: .seconds(60)) }
+                catch { return }
             }
         }
         #if !INBOXRELAY_STANDALONE
         .onReceive(NotificationCenter.default.publisher(for: NSUbiquitousKeyValueStore.didChangeExternallyNotification)) { _ in
-            state.update()
+            let prior = state.snapshot
+            state.update(reload: false)
+            if state.snapshot != prior { WidgetCenter.shared.reloadTimelines(ofKind: RelayBridge.kind) }
         }
         #endif
         .alert("Remove Fastmail from this device?", isPresented: $removing) {
@@ -385,6 +425,40 @@ private struct RelayHome: View {
             if let message = state.status { Text(message).font(.caption).foregroundStyle(.orange) }
         }
     }
+
+    #if os(iOS)
+    private var archiveStatus: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label("Mac archive", systemImage: "archivebox").font(.headline)
+            if let sample = state.checkIn {
+                TimelineView(.everyMinute) { tick in
+                    VStack(alignment: .leading, spacing: 5) {
+                        if sample.isStale(at: tick.date) {
+                            Label("No recent update", systemImage: "clock").foregroundStyle(.orange)
+                        }
+                        Text(checkInLabel(sample.state))
+                        Text(sample.asOf, format: .dateTime.month().day().hour().minute())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .privacySensitive()
+            } else {
+                Text("To see the last check here, turn on Share archive status with iPhone in the Mac app’s Archive tab.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline)
+    }
+
+    private func checkInLabel(_ state: RelayCheckIn.State) -> String {
+        switch state {
+        case .checked: return "Last check completed"
+        case .catchingUp: return "Catching up at last check"
+        case .needsAttention: return "Check the Archive tab on your Mac"
+        case .paused: return "Paused on the Mac at last update"
+        }
+    }
+    #endif
 
     private var reminders: some View {
         VStack(alignment: .leading, spacing: 9) {

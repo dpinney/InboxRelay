@@ -103,6 +103,31 @@ final class ArchiveFastmailTests: XCTestCase {
         }
     }
 
+    func testUnverifiedMessageIDsStayQueuedUntilAnExactMatch() async throws {
+        let item = example()
+        let worker = ArchiveWorker { _, _, _, _, _ in
+            HistoryPage(records: [item.record], next: nil, skipped: 0)
+        }
+        let plan = ArchivePlan(inputs: [.message: URL(fileURLWithPath: "/example/chat.db")], since: item.record.date)
+        for mode in [Mode.omittedHeader, .nullHeader, .emptyHeader, .blankHeader, .wrappedHeader, .multipleHeaders, .conflictingResult] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let fixture = Fixture(mode, item)
+            let archive = try await fixture.connect()
+            let first = try await worker.run(plan, root: root, expectedAccount: "primary", destination: archive)
+            XCTAssertTrue(first.destinationFailed, "\(mode)")
+            XCTAssertEqual(first.totals?.queued, 1)
+            let methods = await fixture.methods
+            XCTAssertEqual(methods, ["Session", "Mailbox/get", "Email/query", "Email/get"])
+
+            let verified = try await Fixture(.match, item).connect()
+            let retry = try await worker.run(plan, root: root, expectedAccount: "primary", destination: verified)
+            XCTAssertEqual(retry.matched, 1)
+            XCTAssertEqual(retry.imported, 0)
+            XCTAssertEqual(retry.totals?.archived, 1)
+        }
+    }
+
     func testUnusableArchiveNeverFallsBackToInboxOrSent() async throws {
         for mode in [Mode.noArchive, .twoArchives, .conflictingID, .invalidID, .noRead, .noAdd, .noSeen] {
             let fixture = Fixture(mode, example())
@@ -160,6 +185,7 @@ private enum Mode {
     case noArchive, twoArchives, conflictingID, invalidID, noRead, noAdd, noSeen
     case wrongAccount, uploadTimeout, wrongBlob, quota, importTimeout, wrongTag, duplicate, duplicateMismatch
     case duplicateUnverified, invalidEmail
+    case omittedHeader, nullHeader, emptyHeader, blankHeader, wrappedHeader, multipleHeaders, conflictingResult
 }
 
 /// Every HTTP request is intercepted in memory. No login, server or file credentials.
@@ -253,7 +279,20 @@ private actor Fixture {
             if mode == .duplicateUnverified { return try reply([:], 429) }
             let raw = String(item.event.messageID.dropFirst().dropLast())
             let id = mode == .fuzzy || mode == .duplicateMismatch ? "prefix." + raw : raw
-            payload["list"] = [["id": "one", "messageId": [id]] as Object]
+            var candidate: Object = ["id": "one"]
+            switch mode {
+            case .conflictingResult:
+                candidate["messageId"] = [id]
+                payload["notFound"] = ["one"]
+            case .omittedHeader: break
+            case .nullHeader: candidate["messageId"] = NSNull()
+            case .emptyHeader: candidate["messageId"] = [String]()
+            case .blankHeader: candidate["messageId"] = [" "]
+            case .wrappedHeader: candidate["messageId"] = [item.event.messageID]
+            case .multipleHeaders: candidate["messageId"] = [id, "other@example.invalid"]
+            default: candidate["messageId"] = [id]
+            }
+            payload["list"] = [candidate]
         case "Email/import":
             let copies = try XCTUnwrap(args["emails"] as? [String: Object])
             XCTAssertEqual(copies.count, 1)

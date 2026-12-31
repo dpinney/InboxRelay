@@ -215,6 +215,27 @@ enum RelayBridge {
     }
     #endif
 
+    #if !INBOXRELAY_STANDALONE
+    private static let checkInKey = "archiveCheckIn.v1"
+
+    #if os(macOS)
+    static func shareCheckIn(_ sample: RelayCheckIn?) {
+        let store = NSUbiquitousKeyValueStore.default
+        guard let sample else {
+            store.removeObject(forKey: checkInKey)
+            return
+        }
+        if let bytes = try? JSONEncoder().encode(sample) {
+            store.set(bytes, forKey: checkInKey)
+        }
+    }
+    #else
+    static func archiveCheckIn() -> RelayCheckIn? {
+        RelayCheckIn.decode(NSUbiquitousKeyValueStore.default.data(forKey: checkInKey))
+    }
+    #endif
+    #endif
+
     // Call at app launch only. iCloud propagates subsequent changes on its own.
     static func synchronize() {
         #if !INBOXRELAY_STANDALONE

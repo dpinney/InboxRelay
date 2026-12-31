@@ -1,5 +1,6 @@
 import ArchiveEngine
 import ArchiveProbe
+import CSQLite
 import Foundation
 
 extension HistoryStore {
@@ -58,6 +59,24 @@ extension HistoryStore {
 }
 
 private extension HistoryRow {
+    enum Revision: Equatable {
+        case original
+        case changed(String)
+    }
+
+    // Accept REAL timestamps as well as INTEGER nanoseconds. Keep integer
+    // IDs exact. Never turn an unreadable retraction into an ordinary message.
+    func revision(_ column: Int32) -> Revision? {
+        if sqlite3_column_type(stmt, column) == SQLITE_NULL { return .original }
+        if let value = int(column) {
+            guard value >= 0 else { return nil }
+            return value == 0 ? .original : .changed(String(value))
+        }
+        guard let value = number(column), value >= 0 else { return nil }
+        if value == 0 { return .original }
+        return .changed(Int64(exactly: value).map(String.init) ?? String(value))
+    }
+
     func message() -> HistoryRecord? {
         guard let guid = text(1), let date = date(2), let sent = bool(3) else { return nil }
         var id = guid
@@ -71,13 +90,15 @@ private extension HistoryRow {
         if !sent && (group || sender != contact) {
             pieces.append("From \(sender ?? "unknown sender")")
         }
-        if let retracted = int(9), retracted > 0 {
+        guard let retraction = revision(9) else { return nil }
+        if case .changed(let retracted) = retraction {
             // Never re-export text from a retracted row.
             id += "/retracted-\(retracted)"
             title += " · Unsent"
             pieces.append("[Message unsent in Messages.]")
         } else {
-            if let edited = int(8), edited > 0 {
+            guard let edit = revision(8) else { return nil }
+            if case .changed(let edited) = edit {
                 id += "/edit-\(edited)"
                 title += " · Edited"
             }
@@ -89,7 +110,7 @@ private extension HistoryRow {
 
             if let subject = text(7) { pieces.append(subject) }
             var plain = text(5, max: 524_288)
-            if plain == nil || plain == "\u{fffc}" || (int(8) ?? 0) > 0 {
+            if plain == nil || plain == "\u{fffc}" || edit != .original {
                 plain = blob(6).flatMap(MessageText.decode) ?? plain
             }
             let hasObject = plain?.contains("\u{fffc}") == true

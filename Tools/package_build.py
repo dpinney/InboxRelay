@@ -105,6 +105,11 @@ def package(flavor):
         executable = verify(restored / app.name, mac, standalone, identifier)
         if standalone:
             launch_check(executable)
+        elif not mac and os.environ.get("GITHUB_ACTIONS") == "true":
+            # The hardware build cannot run in Simulator. Exercise the same
+            # Release sources with a disposable simulator and isolated ID.
+            import smoke_phone
+            smoke_phone.main()
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     print(f"{archive.name} SHA256 {digest}")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:

@@ -49,7 +49,13 @@ def inspect_archive(archive, platform, base, team, number, profiles):
         info = plistlib.loads((content / "Info.plist").read_bytes())
         require(info.get("CFBundleIdentifier") == expected and info.get("CFBundleVersion") == number,
                 "Check archived bundle IDs and build numbers.")
+        executable = (content / "MacOS" if mac else content) / info["CFBundleExecutable"]
+        require("arm64" in run("xcrun", "lipo", "-archs", executable).decode().split(),
+                "Missing arm64 in the signed app or widget.")
         if target == app:
+            if not mac:
+                require((content / "InboxRelay Mail.shortcut").read_bytes() ==
+                        Path("Apple/InboxRelay Mail.shortcut").read_bytes(), "Missing or changed Mail shortcut.")
             require(info.get("ITSAppUsesNonExemptEncryption") is False, "Check encryption metadata.")
         if mac:
             rights = entitlements(target)
