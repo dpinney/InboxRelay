@@ -1,4 +1,4 @@
-"""CI-only cold launch of the Release app on a disposable, empty iPhone."""
+"""Exercise Release in an unused, empty iPhone on an ephemeral GitHub runner."""
 import json
 import os
 from pathlib import Path
@@ -10,79 +10,88 @@ import time
 import uuid
 
 
-def simctl(*args, timeout=60, check=True):
+def simctl(*args, timeout=180):
     return subprocess.run(
         ["xcrun", "simctl", *args], text=True, stdout=subprocess.PIPE,
-        check=check, timeout=timeout,
+        check=True, timeout=timeout,
     ).stdout.strip()
 
 
-def phone_runtime():
-    runtimes = json.loads(simctl("list", "runtimes", "--json"))["runtimes"]
-    ios = [r for r in runtimes if r.get("isAvailable") and (".iOS-" in r["identifier"] or r.get("platform") == "iOS")]
-    for runtime in sorted(ios, key=lambda r: tuple(map(int, r["version"].split("."))), reverse=True):
-        if int(runtime["version"].split(".")[0]) < 17:
+def phone():
+    # Use the clean hosted image's built-in phone. No devices on a local
+    # machine, no user sessions, and no waiting for a new simulator to migrate.
+    devices = json.loads(simctl("list", "devices", "available", "-j"))["devices"]
+    choices = []
+    for runtime, models in devices.items():
+        match = re.search(r"\.iOS-(\d+(?:-\d+)*)$", runtime)
+        if not match:
             continue
-        for device in runtime.get("supportedDeviceTypes", []):
-            if device.get("name", "").startswith("iPhone") or ".iPhone-" in device["identifier"]:
-                return device["identifier"], runtime["identifier"]
-    raise SystemExit("No available iOS 17+ simulator runtime with an iPhone device type")
+        version = tuple(map(int, match[1].split("-")))
+        if version < (17,):
+            continue
+        for model in models:
+            if model["name"].startswith("iPhone") and model["state"] == "Shutdown":
+                choices.append((version, model["name"], str(uuid.UUID(model["udid"])).upper()))
+    if not choices:
+        raise SystemExit("Missing hosted iPhone simulator")
+    newest = max(choice[0] for choice in choices)
+    _, name, udid = min(choice for choice in choices if choice[0] == newest)
+    print("Using", name, "on iOS", ".".join(map(str, newest)), flush=True)
+    return udid
 
 
-def smoke(app, device, runtime):
+def smoke(app, udid, screenshot):
     info = plistlib.loads((app / "Info.plist").read_bytes())
     bundle = info["CFBundleIdentifier"]
     if bundle != "local.inboxrelay.smoke" or "iPhoneSimulator" not in info["CFBundleSupportedPlatforms"]:
         raise SystemExit("Expected the isolated iPhone simulator build")
-    print(f"Creating disposable simulator: {device} on {runtime}", flush=True)
-    udid = str(uuid.UUID(simctl("create", "InboxRelay CI", device, runtime))).upper()
-    try:
-        simctl("bootstatus", udid, "-b", timeout=420)
-        # SpringBoard can finish booting before the installation service
-        # is ready on a fresh runtime.
-        print("Simulator booted. Installing app and widget.", flush=True)
-        simctl("install", udid, app, timeout=300)
-        print("Install complete. Launching InboxRelay.", flush=True)
-        output = simctl("launch", udid, bundle, timeout=120)
-        match = re.search(rf"^{re.escape(bundle)}:\s*([1-9]\d*)\s*$", output, re.MULTILINE)
-        if not match:
-            raise SystemExit(f"Missing app PID in simctl launch result: {output}")
-        time.sleep(7)
-        # Simulator processes are visible on the host. Check the original PID,
-        # excluding zombies, unrelated apps, and a crash followed by a relaunch.
-        process = subprocess.run(
-            ["ps", "-ww", "-p", match[1], "-o", "state=", "-o", "comm="],
-            stdout=subprocess.PIPE, text=True, timeout=10,
-        )
-        fields = process.stdout.strip().split(None, 1)
-        if (process.returncode or len(fields) != 2 or fields[0].startswith("Z")
-                or Path(fields[1]).name != info["CFBundleExecutable"]):
-            raise SystemExit("InboxRelayPhone exited or crashed during launch")
-        print("Release app launched and remained running on a fresh iPhone simulator.")
-    finally:
-        # The entire runner is disposable. Preserve any original failure
-        # and still try deletion if CoreSimulator hangs during shutdown.
-        for action in ("shutdown", "delete"):
-            try:
-                simctl(action, udid, timeout=45)
-            except (subprocess.SubprocessError, OSError):
-                print(f"::warning::Simulator {action} delayed on the temporary runner.")
+    simctl("bootstatus", udid, "-b", timeout=600)
+    print("Simulator booted. Installing app and widget.", flush=True)
+    simctl("install", udid, app, timeout=420)
+    print("Install complete. Launching InboxRelay.", flush=True)
+    output = simctl("launch", udid, bundle, timeout=480)
+    match = re.search(rf"^{re.escape(bundle)}:\s*([1-9]\d*)\s*$", output, re.MULTILINE)
+    if not match:
+        raise SystemExit("Missing app PID in simctl launch result")
+    time.sleep(10)
+    simctl("io", udid, "screenshot", screenshot)
+    # Reject zombies, unrelated processes, and crashes followed by a relaunch.
+    process = subprocess.run(
+        ["ps", "-ww", "-p", match[1], "-o", "state=", "-o", "comm="],
+        stdout=subprocess.PIPE, text=True, timeout=30,
+    )
+    fields = process.stdout.strip().split(None, 1)
+    if (process.returncode or len(fields) != 2 or fields[0].startswith("Z")
+            or Path(fields[1]).name != info["CFBundleExecutable"]):
+        raise SystemExit("InboxRelayPhone exited or crashed during launch")
+    if not screenshot.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+        raise SystemExit("Missing iPhone screenshot")
+    print("Release app launched and remained running on a clean iPhone simulator.")
 
 
 def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true" or any(
-        os.environ.get(key) for key in ("INBOXRELAY_SIGNING", "INBOXRELAY_TESTFLIGHT")
-    ):
-        raise SystemExit("Run only in the unsigned GitHub Actions build job")
-    device, runtime = phone_runtime()
-    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as derived:
-        subprocess.run([
-            "xcodebuild", "-quiet", "-project", "InboxRelay.xcodeproj", "-scheme", "InboxRelayPhone",
-            "-configuration", "Release", "-destination", "generic/platform=iOS Simulator",
-            "-derivedDataPath", derived, "RELAY_BASE_ID=local.inboxrelay.smoke",
-            "CODE_SIGN_IDENTITY=-", "build",
-        ], check=True, timeout=420)
-        smoke(Path(derived) / "Build/Products/Release-iphonesimulator/InboxRelayPhone.app", device, runtime)
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or any(os.environ.get(key) for key in ("INBOXRELAY_SIGNING", "INBOXRELAY_TESTFLIGHT"))):
+        raise SystemExit("Run only in the unsigned hosted build job")
+    udid = phone()
+    root = Path(os.environ["RUNNER_TEMP"])
+    try:
+        simctl("boot", udid)
+        with tempfile.TemporaryDirectory(dir=root) as derived:
+            subprocess.run([
+                "xcodebuild", "-quiet", "-project", "InboxRelay.xcodeproj", "-scheme", "InboxRelayPhone",
+                "-configuration", "Release", "-destination", "platform=iOS Simulator,id=" + udid,
+                "-derivedDataPath", derived, "RELAY_BASE_ID=local.inboxrelay.smoke", "ONLY_ACTIVE_ARCH=YES",
+                "COMPILER_INDEX_STORE_ENABLE=NO", "CODE_SIGN_IDENTITY=-", "build",
+            ], check=True, timeout=600)
+            smoke(Path(derived) / "Build/Products/Release-iphonesimulator/InboxRelayPhone.app", udid,
+                  root / "InboxRelayPhone.png")
+    finally:
+        # The entire VM is disposable. Preserve any original error.
+        try:
+            simctl("shutdown", udid, timeout=60)
+        except (subprocess.SubprocessError, OSError):
+            print("::warning::Simulator shutdown delayed on the temporary runner.")
 
 
 if __name__ == "__main__":
