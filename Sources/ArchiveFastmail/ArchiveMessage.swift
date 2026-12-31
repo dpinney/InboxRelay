@@ -12,12 +12,10 @@ struct ArchiveMessage {
         guard record.kind.rawValue == item.event.source.rawValue,
               (0..<253_402_300_800).contains(record.date.timeIntervalSince1970)
         else { return nil }
-        let instant = ISO8601DateFormatter().string(from: record.date)
-        let date = DateFormatter()
-        date.locale = Locale(identifier: "en_US_POSIX")
-        date.calendar = Calendar(identifier: .gregorian)
-        date.timeZone = TimeZone(secondsFromGMT: 0)
-        date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+        // Use the containing second for every copy. DateFormatter can round
+        // a sub-millisecond remainder into the next day.
+        let second = Date(timeIntervalSince1970: record.date.timeIntervalSince1970.rounded(.down))
+        let instant = second.formatted(.iso8601)
 
         let title = Self.label(record.title, fallback: "Archive")
         let original = Self.label(record.correspondent, fallback: "Unknown")
@@ -41,7 +39,7 @@ struct ArchiveMessage {
         let local = "Me <me@inboxrelay.invalid>"
         let other = Self.encoded(contact ?? original) + "\r\n <peer.\(thread)@inboxrelay.invalid>"
         let headers = [
-            "Date: \(date.string(from: record.date))",
+            "Date: \(Self.headerDate.string(from: second))",
             "From: \(record.outgoing ? local : other)",
             "To: \(record.outgoing ? other : local)",
             "Message-ID: \(item.event.messageID)",
@@ -66,16 +64,32 @@ struct ArchiveMessage {
         receivedAt = instant
     }
 
+    private static let headerDate: DateFormatter = {
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.calendar = Calendar(identifier: .gregorian)
+        date.timeZone = TimeZone(secondsFromGMT: 0)
+        date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+        return date
+    }()
+
     private static func label(_ input: String, fallback: String) -> String {
+        // Keep the existing scalar bound without cutting a visible character.
+        let prefix = input.unicodeScalars.prefix(160)
+        var clipped = String(prefix)
+        if prefix.endIndex.samePosition(in: input) == nil {
+            clipped.removeLast()
+        }
         var result = ""
-        for scalar in input.unicodeScalars.prefix(160) {
-            if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) {
+        for scalar in clipped.unicodeScalars {
+            if ArchiveLabel.unsafe.contains(scalar) {
                 result.append(" ")
             } else {
                 result.unicodeScalars.append(scalar)
             }
         }
         let value = result.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            .trimmingCharacters(in: ArchiveLabel.padding)
         return value.isEmpty ? fallback : value
     }
 
