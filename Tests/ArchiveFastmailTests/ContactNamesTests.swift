@@ -6,6 +6,19 @@ final class ContactNamesTests: XCTestCase {
     private typealias Card = ContactNames.Candidate
     private let number = "+16175550142"
 
+    func testPreservesNameJoinersWithoutAcceptingHiddenOrMultilineNames() throws {
+        let key = try XCTUnwrap(ContactNames.normalized(number))
+        for name in ["کوه\u{200C}نورد", "Taylor 👩🏽‍💻", "क्\u{200D}ष"] {
+            let person = Card(phones: [number], name: name, company: "Office")
+            XCTAssertEqual(ContactNames.uniqueName(for: key, among: [person]), name)
+        }
+        for name in ["\u{200D}", "\u{200C} \u{200D}", "A\u{200B}B", "A\u{202E}B",
+                     "A\u{2028}B", "A\u{2029}B", "A\tB", "A\u{0000}B"] {
+            let person = Card(phones: [number], name: name, company: "")
+            XCTAssertNil(ContactNames.uniqueName(for: key, among: [person]))
+        }
+    }
+
     func testNormalizesUSAndInternationalPhoneNumbers() {
         for value in [number, "(617) 555-0142", "1.617.555.0142", "+1 (617) 555\u{2011}0142"] {
             XCTAssertEqual(ContactNames.normalized(value), "16175550142")

@@ -19,6 +19,19 @@ final class ArchiveFastmailTests: XCTestCase {
         return ArchiveItem(accountID: "primary", record: record)
     }
 
+    func testFractionalSecondsNeverMoveAnArchiveIntoTheNextYear() throws {
+        let event = HistoryRecord(kind: .message, sourceID: "year-end", conversationID: "chat",
+                                  date: Date(timeIntervalSince1970: 1_798_761_599.99999),
+                                  outgoing: false, correspondent: "Group", title: "SMS", body: "Hello")
+        let message = try XCTUnwrap(ArchiveMessage(ArchiveItem(accountID: "primary", record: event)))
+        XCTAssertEqual(message.receivedAt, "2026-12-31T23:59:59Z")
+        let text = String(decoding: message.bytes, as: UTF8.self)
+        XCTAssertTrue(text.hasPrefix("Date: Thu, 31 Dec 2026 23:59:59 +0000\r\n"))
+        let payload = try XCTUnwrap(text.components(separatedBy: "\r\n\r\n").last)
+        let body = try XCTUnwrap(Data(base64Encoded: payload, options: .ignoreUnknownCharacters))
+        XCTAssertTrue(String(decoding: body, as: UTF8.self).contains(" · 2026-12-31T23:59:59Z\r\n"))
+    }
+
     func testMessageBytesAreStableAndPlainText() throws {
         let incoming = example()
         let outgoing = example(outgoing: true)

@@ -72,7 +72,9 @@ If a folder is unavailable or opens the wrong account, edit **InboxRelay Mail** 
 
 ### Disconnecting
 
-**Disconnect** in the Mail tab clears the widget credential and cached counts on that device. The Archive tab has separate Pause and Disconnect controls. **Stop and clear** on the Mac removes its folder selection and local reading and requests removal of the shared reading if enabled. Removing a widget alone does not revoke a token. Revoke unused tokens in Fastmail.
+**Disconnect** in the Mail tab clears the widget credential and cached counts on that device. The Archive tab has separate Pause and Disconnect controls. Removing a widget alone does not revoke a token. Revoke unused tokens in Fastmail.
+
+**Stop and clear** on the Mac removes the folder selection and local reading. If sharing was enabled, it also requests removal of the shared reading. You can still use it if InboxRelay loses access to MailData. If Keychain is unavailable, unlock the Mac and try **Stop and clear** again.
 
 ## Archive on the Mac
 

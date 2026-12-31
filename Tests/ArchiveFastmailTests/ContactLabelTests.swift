@@ -35,6 +35,30 @@ final class ContactLabelTests: XCTestCase {
         return result
     }
 
+    func testJoinedNamesAndGroupTitlesSurviveFoldingAndSanitizing() throws {
+        let group = "Café 👨‍👩‍👦"
+        let name = "کوه\u{200C}نورد 👩🏽‍💻"
+        let incoming = item(group: group, sender: number)
+        let message = try XCTUnwrap(ArchiveMessage(incoming, lookup: { _ in name }))
+        XCTAssertEqual(try displayName("From", in: message), "\(name) (\(number))")
+        XCTAssertEqual(try displayName("Subject", in: message), "Messages · " + group)
+        let unsafe = try XCTUnwrap(ArchiveMessage(item(group: "Foo\r\n\u{202E}Bar")))
+        XCTAssertEqual(try displayName("Subject", in: unsafe), "Messages · Foo Bar")
+        let empty = try XCTUnwrap(ArchiveMessage(item(group: "\u{200C} \u{200D}")))
+        XCTAssertEqual(try displayName("Subject", in: empty), "Messages · Unknown")
+    }
+
+    func testLabelScalarLimitNeverSplitsACharacter() throws {
+        for suffix in ["a\u{0301}", "👩🏽‍💻", "🇦🇺"] {
+            let full = String(repeating: "x", count: 160 - suffix.unicodeScalars.count) + suffix
+            let fits = try XCTUnwrap(ArchiveMessage(item(group: full + "Z")))
+            XCTAssertEqual(try displayName("Subject", in: fits), "Messages · " + full)
+            let prefix = String(repeating: "x", count: 159)
+            let clipped = try XCTUnwrap(ArchiveMessage(item(group: prefix + suffix)))
+            XCTAssertEqual(try displayName("Subject", in: clipped), "Messages · " + prefix)
+        }
+    }
+
     func testDirectTextsShowNameAndNumberWithoutChangingPeerOrThreadIDs() throws {
         for outgoing in [false, true] {
             let text = item(outgoing: outgoing)

@@ -3,6 +3,14 @@ import Foundation
 import Contacts
 #endif
 
+/// Preserve joiners used by written languages and emoji without accepting
+/// other formatting controls, multiline names or a label made only of joiners.
+enum ArchiveLabel {
+    private static let joiners = CharacterSet(charactersIn: "\u{200C}\u{200D}")
+    static let padding = CharacterSet.whitespacesAndNewlines.union(joiners)
+    static let unsafe = CharacterSet.controlCharacters.union(.newlines).subtracting(joiners)
+}
+
 /// Look up one participant only when the Mac archive has permission. The
 /// caller owns the opt-in. Never prompt here or persist a contacts index.
 public enum ContactNames {
@@ -42,8 +50,8 @@ public enum ContactNames {
         }
         guard matches.count == 1, let card = matches.first else { return nil }
         for field in [card.name ?? "", card.company] {
-            let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && trimmed.rangeOfCharacter(from: .controlCharacters) == nil {
+            let trimmed = field.trimmingCharacters(in: ArchiveLabel.padding)
+            if !trimmed.isEmpty && trimmed.rangeOfCharacter(from: ArchiveLabel.unsafe) == nil {
                 return trimmed
             }
         }
