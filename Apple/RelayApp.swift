@@ -54,6 +54,12 @@ final class RelayState: ObservableObject {
     @Published var share = UserDefaults.standard.bool(forKey: "syncSummary")
     @Published var reading = false
     @Published var reminderStatus: String?
+    // A failed bookmark restore or deletion can leave data to clear even
+    // when there is no readable folder or visible count.
+    @Published private var reminderCleanupPending = false
+    var canStopReading: Bool {
+        folder != nil || share || snapshot.reminderCount != nil || reminderCleanupPending
+    }
     private var timer: Timer?
     #endif
 
@@ -67,7 +73,10 @@ final class RelayState: ObservableObject {
                 guard grant.url.lastPathComponent == "MailData" else { throw MailIndexError.unavailable }
                 mailGrant = grant
                 UserDefaults.standard.set(grant.bookmark, forKey: mailBookmark)
-            } catch { reminderStatus = "Choose MailData again to renew access." }
+            } catch {
+                reminderCleanupPending = true
+                reminderStatus = "Choose MailData again to renew access or use Stop and clear."
+            }
         }
         #endif
         // The reader belongs to the host, never the extension.
@@ -135,6 +144,7 @@ final class RelayState: ObservableObject {
             do { try RelayBridge.forgetReminders(sync: share) }
             catch { reminderStatus = error.localizedDescription; return }
         }
+        reminderCleanupPending = false
         #if INBOXRELAY_TESTFLIGHT
         mailGrant = grant
         UserDefaults.standard.set(grant.bookmark, forKey: mailBookmark)
@@ -166,8 +176,14 @@ final class RelayState: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "selectedMailData")
         #endif
         UserDefaults.standard.removeObject(forKey: "syncSummary")
-        do { try RelayBridge.forgetReminders(sync: share); reminderStatus = nil }
-        catch { reminderStatus = error.localizedDescription }
+        do {
+            try RelayBridge.forgetReminders(sync: share)
+            reminderCleanupPending = false
+            reminderStatus = nil
+        } catch {
+            reminderCleanupPending = true
+            reminderStatus = error.localizedDescription
+        }
         share = false
         update()
     }
@@ -378,7 +394,7 @@ private struct RelayHome: View {
             HStack {
                 Button(state.folder == nil ? "Choose MailData…" : "Change folder…") { state.chooseFolder() }
                 if state.reading { ProgressView().controlSize(.small) }
-                if state.folder != nil {
+                if state.canStopReading {
                     Spacer()
                     Button("Stop and clear", role: .destructive) { state.stopReading() }
                 }

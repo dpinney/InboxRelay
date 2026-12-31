@@ -146,6 +146,9 @@ public actor ArchiveLedger {
 private final class LedgerStore {
     typealias Failure = ArchiveLedger.Failure
     private var connection: OpaquePointer?
+    // The ledger actor serializes these two fixed, read-only lookups. Reuse
+    // the SQL programs during a rescan, never their bindings or results.
+    private var lookups: [String: OpaquePointer] = [:]
 
     init(path: String) throws {
         var db: OpaquePointer?
@@ -187,17 +190,33 @@ private final class LedgerStore {
     deinit { close() }
 
     func close() {
+        for statement in lookups.values { sqlite3_finalize(statement) }
+        lookups.removeAll()
         if let connection { sqlite3_close_v2(connection) }
         connection = nil
     }
 
-    private func query<T>(_ sql: String, _ values: [String] = [],
+    private func query<T>(_ sql: String, _ values: [String] = [], reuse: Bool = false,
                           row: (OpaquePointer) throws -> T) throws -> [T] {
         guard let connection else { throw Failure.closed }
-        var statement: OpaquePointer?
-        let result = sqlite3_prepare_v2(connection, sql, -1, &statement, nil)
-        guard result == SQLITE_OK, let statement else { throw Failure.sqlite(result) }
-        defer { sqlite3_finalize(statement) }
+        let statement: OpaquePointer
+        if reuse, let cached = lookups[sql] {
+            statement = cached
+        } else {
+            var prepared: OpaquePointer?
+            let result = sqlite3_prepare_v2(connection, sql, -1, &prepared, nil)
+            guard result == SQLITE_OK, let prepared else { throw Failure.sqlite(result) }
+            statement = prepared
+            if reuse { lookups[sql] = prepared }
+        }
+        defer {
+            if reuse {
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+            } else {
+                sqlite3_finalize(statement)
+            }
+        }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for (index, value) in values.enumerated() {
             let bound = sqlite3_bind_text(statement, Int32(index + 1), value, -1, transient)
@@ -220,12 +239,12 @@ private final class LedgerStore {
     }
 
     func hasActiveWriter() throws -> Bool {
-        try !query("SELECT 1 FROM events WHERE stage='writing' LIMIT 1") { _ in true }.isEmpty
+        try !query("SELECT 1 FROM events WHERE stage='writing' LIMIT 1", reuse: true) { _ in true }.isEmpty
     }
 
     func stage(of event: ArchiveEvent) throws -> String? {
         try query("SELECT stage FROM events WHERE kind=? AND event_id=?",
-                  [event.source.rawValue, event.id.uuidString]) { row in
+                  [event.source.rawValue, event.id.uuidString], reuse: true) { row in
             guard let text = sqlite3_column_text(row, 0) else { throw Failure.corruptRecord }
             return String(cString: text)
         }.first

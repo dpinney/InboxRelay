@@ -11,6 +11,16 @@ public struct Counts: Codable, Sendable, Equatable {
         self.unread = unread
         self.asOf = asOf
     }
+
+    /// A clock correction can put either the initial reading or a later
+    /// refresh in the future. Compare only readings within the allowed skew.
+    func replacing(_ prior: Self?, now: Date = Date()) -> Self? {
+        let cutoff = now.addingTimeInterval(60)
+        let validPrior = prior.flatMap { $0.asOf <= cutoff ? $0 : nil }
+        guard asOf <= cutoff else { return validPrior }
+        if let validPrior, validPrior.asOf > asOf { return validPrior }
+        return self
+    }
 }
 
 /// The only payload eligible for the private reminder bridge.

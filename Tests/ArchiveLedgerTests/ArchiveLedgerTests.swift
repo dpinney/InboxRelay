@@ -113,6 +113,63 @@ final class ArchiveLedgerTests: XCTestCase {
         await ledger.close()
     }
 
+    func testPrepareReadsCurrentStateAndDoesNotShareBindingsAcrossEvents() async throws {
+        let directory = temporaryDirectory()
+        let ledger = try ArchiveLedger(directory: directory)
+        let id = UUID()
+        let first = ArchiveEvent(source: .message, id: id)
+        let otherSource = ArchiveEvent(source: .call, id: id)
+        let otherID = ArchiveEvent(source: .message, id: UUID())
+        let firstReady = try await ledger.prepare(first)
+        XCTAssertTrue(firstReady)
+        let pending = try await ledger.claim(first)
+        do {
+            _ = try await ledger.prepare(otherID)
+            XCTFail("A new lookup must notice an active claim")
+        } catch ArchiveLedger.Failure.writerBusy {}
+        try await ledger.finish(pending, .ambiguous)
+        for _ in 0..<8 {
+            let held = try await ledger.prepare(first)
+            let ready = try await ledger.prepare(otherSource)
+            let another = try await ledger.prepare(otherID)
+            XCTAssertFalse(held)
+            XCTAssertTrue(ready)
+            XCTAssertTrue(another)
+        }
+        try await ledger.reconcile(pending, .confirmedAbsent)
+        let retry = try await ledger.prepare(first)
+        XCTAssertTrue(retry)
+        let replay = try await ledger.claim(first)
+        try await ledger.finish(replay, .confirmed)
+        let duplicate = try await ledger.prepare(first)
+        XCTAssertFalse(duplicate)
+        let totals = try await ledger.totals()
+        XCTAssertEqual(totals.archived, 1)
+        XCTAssertEqual(totals.queued, 2)
+        XCTAssertEqual(totals.uncertain, 0)
+        await ledger.close()
+    }
+
+    func testClosingAfterRescanReleasesStatementsAndTheWriterLock() async throws {
+        let directory = temporaryDirectory()
+        let event = ArchiveEvent(source: .voicemail, id: UUID())
+        let original = try ArchiveLedger(directory: directory)
+        _ = try await original.prepare(event)
+        let attempt = try await original.claim(event)
+        try await original.finish(attempt, .confirmed)
+        _ = try await original.prepare(event)
+        await original.close()
+        await original.close()
+        do {
+            _ = try await original.prepare(event)
+            XCTFail("A closed ledger must not reuse a statement")
+        } catch ArchiveLedger.Failure.closed {}
+        let reopened = try ArchiveLedger(directory: directory)
+        let duplicate = try await reopened.prepare(event)
+        XCTAssertFalse(duplicate)
+        await reopened.close()
+    }
+
     func testSecondWriterCannotStealLiveClaim() async throws {
         let directory = temporaryDirectory()
         let ledger = try ArchiveLedger(directory: directory)

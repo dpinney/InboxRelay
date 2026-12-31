@@ -140,6 +140,26 @@ final class HistoryReaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), before)
     }
 
+    func testCaptionReferencesStayWithinOneVoicemailAndPreserveOrder() throws {
+        func captions(_ words: [String]) throws -> Data {
+            let segments = words.enumerated().map { ["text": $0.element, "time": String($0.offset)] }
+            return try NSKeyedArchiver.archivedData(withRootObject: ["segments": segments],
+                                                    requiringSecureCoding: true)
+        }
+        let first = (0..<96).map { $0 % 3 == 0 ? "Hello" : "word\($0)" }
+        let second = ["東京", "again", "東京", "🌙"]
+        let long = try captions(first)
+        let short = try captions(second)
+        XCTAssertEqual(VoicemailText.decode(long), first.joined(separator: " "))
+        XCTAssertEqual(VoicemailText.decode(short), second.joined(separator: " "))
+        XCTAssertEqual(VoicemailText.decode(long), first.joined(separator: " "))
+
+        let incomplete = try NSKeyedArchiver.archivedData(
+            withRootObject: [["text": "Hello"], ["text": "Hello"], ["other": "missing text"]],
+            requiringSecureCoding: true)
+        XCTAssertNil(VoicemailText.decode(incomplete))
+    }
+
     func testVoicemailUUIDTranscriptAndExclusions() throws {
         let flat = try NSKeyedArchiver.archivedData(withRootObject: ["transcriptionString": "Sample voice mail"],
                                                    requiringSecureCoding: true)
