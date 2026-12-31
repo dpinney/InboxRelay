@@ -8,13 +8,15 @@ InboxRelay is a native SwiftUI app and medium WidgetKit widget for iPhone and Ma
 
 *Sample counts rendered by SwiftUI on macOS.*
 
+**Install in TestFlight.** Choose **InboxRelay** on iPhone (iOS 17+) and **InboxRelay for Mac** on macOS 14+. Both run independently and have their own widget. The native Mac build includes Apple silicon and Intel code. It also runs the menu bar, local history reader and Mail automation.
+
 **Personal development build.** [Set up signing and install](Docs/Signing.md) · [Preview the archive and switch over](Docs/Archive.md)
 
 The archive is off by default. Use the local preview while your old relay is still running. Only one writer should be active after switching. The signing checks and archive tests run with synthetic data. Real device permissions, sync, widget taps and a live Fastmail import need a check on your devices.
 
 ## Download a build
 
-For installation and automatic updates on both devices, use [internal TestFlight delivery](Docs/TestFlight.md). The browser setup uses two App Store Connect records and one additional GitHub environment secret.
+For a new deployment, [configure internal TestFlight delivery](Docs/TestFlight.md) with separate app records. Existing testers can update in TestFlight on either device.
 
 Sign in to GitHub in your browser and open the latest successful main run under [Actions → Swift](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml?query=branch%3Amain). Under **Artifacts**, choose a ZIP. GitHub keeps the following downloads for 30 days.
 
@@ -30,6 +32,8 @@ For your own installable builds, [set up GitHub signing](Docs/Signing.md). The s
 | Drafts and Inbox | Fastmail JMAP on each device | Message counts for the primary account. No sender, subject or body is requested. |
 | Unread | Drafts and Inbox | Counts each unread message once, excluding messages with the seen or draft flag. A reminder can refer to the same message, so the three large counts should never be summed. |
 | Remind Me | Apple Mail’s local index on one Mac | Includes all locally indexed accounts. No access to the iPhone Mail store is needed. The phone sees a count, timestamp and completeness flag when sharing is enabled. |
+
+Opening the app checks Fastmail when the last sample is at least a minute old. While the Mail screen stays active, the app refreshes after 15 minutes even without a widget. Pull down on iPhone, press ⌘R on Mac or use Refresh to check now. If a request fails, the card keeps the last successful reading and its time.
 
 The two time stamps are independent. A dash means unavailable. A partial result has incomplete metadata. Stale means that the sample is at least an hour old. A partial zero never replaces a previously verified reading. WidgetKit chooses the actual refresh cadence. The widget requests updates after 15 minutes.
 
@@ -50,6 +54,8 @@ Use Xcode with support for your phone, a paid Apple Developer team, iOS 17 or ne
 
 2. Open `InboxRelay.xcodeproj`. Sign in under Xcode settings. Use automatic signing and the same development team for all four targets. The project defines the shared Keychain group and iCloud key-value store. If automatic signing reports a capability error, check provisioning for all four identifiers. The iPhone app uses the base identifier, the other targets add `.widget`, `.mac` and `.mac.widget`.
 3. Run **InboxRelayMac** on My Mac and **InboxRelayPhone** on the paired iPhone. Enable Developer Mode on the phone if prompted. Personal development builds must be renewed before their provisioning profiles expire.
+
+For local Mac development after signing setup, `./script/build_and_run.sh --verify` builds the Debug target, opens it and checks that it stays running. Keep only one archive writer active.
 
 ### Set up the widgets
 
@@ -76,6 +82,12 @@ If a folder is unavailable or opens the wrong account, edit **InboxRelay Mail** 
 
 **Stop and clear** on the Mac removes the folder selection and local reading. If sharing was enabled, it also requests removal of the shared reading. You can still use it if InboxRelay loses access to MailData. If Keychain is unavailable, unlock the Mac and try **Stop and clear** again.
 
+## Check the Mac archive from iPhone
+
+On the Mac with the connected archive, enable **Archive → Share archive status with iPhone**. This optional setting is off by default and independent of Remind Me sharing. The iPhone shows the result and time of the last check. After ten minutes with no update, it flags the delay. Sleep and iCloud delays can both cause this.
+
+Only the state and timestamp go to iCloud. The phone cannot start, pause or retry an import. Turning sharing off or disconnecting the archive requests removal of the status.
+
 ## Archive on the Mac
 
 [Follow the archive setup guide](Docs/Archive.md) to select synced databases, compare a local preview and enable imports. A separate Mac-only Keychain credential gives the writer JMAP Email read/write access. GitHub and the widgets never run the archive. For names on new texts, choose **Archive → Enable contact names** and allow Contacts access on that Mac.
@@ -94,4 +106,4 @@ The Mac reads selected stores every two minutes while running. A private ledger 
 
 Run `swift test` to exercise source parsing, mail counts, scoped credentials, archive routing and recovery with synthetic records and intercepted JMAP responses. On Linux install the SQLite and OpenSSL development headers. The optional `swift run relay-check --help` diagnostics print aggregate counts for specified files.
 
-The [Swift workflow](.github/workflows/swift.yml) runs the tests and builds both Release apps and embedded widgets on standard GitHub-hosted Mac runners. Once you add the single signing secret, successful owner pushes to `main` also produce an encrypted, signed download for your devices. Pull requests run unsigned checks. See [automatic signing](Docs/Signing.md) for browser setup, installation and renewal.
+The [Swift workflow](.github/workflows/swift.yml) runs the tests and builds both Release apps and embedded widgets on GitHub-hosted Mac runners. A clean iPhone simulator and a standalone Mac launch check exercise startup with no personal data. Once you add the single signing secret, successful owner pushes to `main` also produce an encrypted, signed download for your devices. Pull requests run unsigned checks. See [automatic signing](Docs/Signing.md) for browser setup, installation and renewal.

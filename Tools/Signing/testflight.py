@@ -1,4 +1,5 @@
 """Create one checked archive per platform. Upload only for internal TestFlight."""
+import build_status
 import os
 from pathlib import Path
 import plistlib
@@ -44,11 +45,16 @@ def inspect_archive(archive, platform, base, team, number, profiles):
     root = app / "Contents" if mac else app
     widget = root / "PlugIns" / ("InboxRelay" + platform + "Widget.appex")
     bundle_id = base + (".mac" if mac else "")
+    version = None
     for target, expected in ((app, bundle_id), (widget, bundle_id + ".widget")):
         content = target / "Contents" if mac else target
         info = plistlib.loads((content / "Info.plist").read_bytes())
         require(info.get("CFBundleIdentifier") == expected and info.get("CFBundleVersion") == number,
                 "Check archived bundle IDs and build numbers.")
+        if target == app:
+            version = info["CFBundleShortVersionString"]
+        require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version) and info["CFBundleShortVersionString"] == version,
+                "Check app and widget versions.")
         executable = (content / "MacOS" if mac else content) / info["CFBundleExecutable"]
         require("arm64" in run("xcrun", "lipo", "-archs", executable).decode().split(),
                 "Missing arm64 in the signed app or widget.")
@@ -72,6 +78,7 @@ def inspect_archive(archive, platform, base, team, number, profiles):
     privacy = (root / "Resources" if mac else root) / "PrivacyInfo.xcprivacy"
     require(plistlib.loads(privacy.read_bytes()) == plistlib.loads(Path("Config/PrivacyInfo.xcprivacy").read_bytes()),
             "Missing or unexpected privacy manifest.")
+    return version
 
 
 def archive_and_deliver(platform, folder, base, team, matched, number, auth):
@@ -99,7 +106,7 @@ def archive_and_deliver(platform, folder, base, team, matched, number, auth):
             if "No matching profile" not in str(error):
                 raise
             run(*args, *settings(base, team, matched, by_name=False), "archive")
-    inspect_archive(archive, platform, base, team, number, None if auth else matched)
+    version = inspect_archive(archive, platform, base, team, number, None if auth else matched)
     print(f"Verified {sdk} archive, app and widget signatures, entitlements and metadata.", flush=True)
     if not auth:
         return False
@@ -108,7 +115,7 @@ def archive_and_deliver(platform, folder, base, team, matched, number, auth):
     print(f"Uploading {sdk} build {number} for internal TestFlight.", flush=True)
     run("xcodebuild", "-exportArchive", "-archivePath", archive, "-exportPath", folder / "Export",
         "-exportOptionsPlist", options, *auth)
-    return True
+    return version
 
 
 def publish(platform):
@@ -131,9 +138,16 @@ def publish(platform):
         folder = Path(tmp)
         auth = apple_auth(raw, folder) if raw else []
         with provisioned_identity(folder, values, install_profiles=not auth) as (base, team, matched):
-            sent = archive_and_deliver(platform, folder, base, team, matched, number, auth)
-    if sent:
-        message = "Upload completed. Check App Store Connect for processing and internal testing status."
+            version = archive_and_deliver(platform, folder, base, team, matched, number, auth)
+    if version:
+        print("Upload completed. Checking internal TestFlight status.", flush=True)
+        state = build_status.confirm(platform, version, number, raw)
+        require(state != "attention", "Apple flagged this build. Inspect App Store Connect before another upload.")
+        if state == "testing":
+            message = f"Apple confirmed {platform} {version} ({number}) VALID and IN_BETA_TESTING."
+        else:
+            message = "Upload completed. Internal distribution unconfirmed. Check App Store Connect."
+            print("::warning::" + message)
     else:
         message = ("Archive verified with development signing. No upload. "
                    f"Set {API_SECRET} in apple-signing to enable internal TestFlight delivery.")

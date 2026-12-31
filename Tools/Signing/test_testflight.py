@@ -17,7 +17,7 @@ FAKE = "\n".join(["EXAMPLE123", "12345678-abcd-abcd-abcd-123456789abc",
 class FlightTests(unittest.TestCase):
     def setUp(self):
         output = patch("builtins.print")
-        output.start()
+        self.printed = output.start()
         self.addCleanup(output.stop)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -89,7 +89,12 @@ class FlightTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), patch.object(tf, "signing_input", return_value={}), \
              patch("subprocess.check_output", side_effect=inspect), \
              patch.object(tf, "provisioned_identity", return_value=nullcontext(("app.id", "team", {}))), \
-             patch.object(tf, "archive_and_deliver", return_value=True) as deliver:
+             patch.object(tf.build_status, "confirm", return_value="testing") as confirm, \
+             patch.object(tf, "archive_and_deliver", return_value="0.3.0") as deliver:
             tf.publish("Mac")
+        confirm.assert_called_once_with("Mac", "0.3.0", "42.2", FAKE)
+        log = str(self.printed.call_args_list)
+        self.assertIn("VALID and IN_BETA_TESTING", log)
+        self.assertNotIn("EXAMPLE123", log)
         self.assertFalse(deliver.call_args.args[-1][-1].exists())
         self.assertNotIn("EXAMPLE123", (self.folder / "summary").read_text())
