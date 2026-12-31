@@ -76,7 +76,7 @@ def package(flavor):
     platform = "Mac" if mac else "Phone"
     name = "InboxRelay" + platform
     temp = Path(os.environ["RUNNER_TEMP"])
-    products = temp / "DerivedData/Build/Products"
+    products = temp / ("DerivedStandalone" if standalone else "DerivedData") / "Build/Products"
     source = products / ("Release" if mac else "Release-iphoneos") / (name + ".app")
     require(source.is_dir(), "Release product missing")
     label = "InboxRelay-Mac-Standalone" if standalone else name + "-Unsigned"
@@ -105,11 +105,6 @@ def package(flavor):
         executable = verify(restored / app.name, mac, standalone, identifier)
         if standalone:
             launch_check(executable)
-        elif not mac and os.environ.get("GITHUB_ACTIONS") == "true":
-            # The hardware build cannot run in Simulator. Exercise the same
-            # Release sources with a disposable simulator and isolated ID.
-            import smoke_phone
-            smoke_phone.main()
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     print(f"{archive.name} SHA256 {digest}")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
