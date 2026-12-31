@@ -13,16 +13,24 @@ enum VoicemailText {
               let objects = archive["$objects"] as? [Any], objects.count <= 16_384,
               let top = archive["$top"] as? Fields else { return nil }
 
+        // Caption dictionaries often share references to field names and words.
+        // Retain each cached object so its identity stays valid during this decode.
+        var references: [ObjectIdentifier: (object: AnyObject, index: Int)]?
+
         // Serialize only a reference to obtain its public XML plist form.
         func resolve(_ value: Any?) -> Any? {
             guard let value else { return nil }
             if value is String || value is Fields || value is [Any] { return value }
-            guard !(value is Data),
-                  let bytes = try? PropertyListSerialization.data(fromPropertyList: [value], format: .xml, options: 0),
+            guard !(value is Data) else { return nil }
+            let object = value as AnyObject
+            let key = ObjectIdentifier(object)
+            if let cached = references?[key] { return objects[cached.index] }
+            guard let bytes = try? PropertyListSerialization.data(fromPropertyList: [value], format: .xml, options: 0),
                   let xml = String(data: bytes, encoding: .utf8), xml.contains("<key>CF$UID</key>"),
                   let start = xml.range(of: "<integer>")?.upperBound,
                   let end = xml[start...].range(of: "</integer>")?.lowerBound,
                   let index = Int(xml[start..<end]), index > 0, objects.indices.contains(index) else { return nil }
+            if let count = references?.count, count < 64 { references?[key] = (object, index) }
             return objects[index]
         }
 
@@ -43,6 +51,7 @@ enum VoicemailText {
             guard array["NS.keys"] == nil, let parts = array["NS.objects"] as? [Any], parts.count <= 2048 else {
                 return nil
             }
+            references = [:]
             var segments: [String] = [], size = 0
             for part in parts {
                 guard let item = resolve(part) as? Fields, let text = field("text", item) as? String else { return nil }
