@@ -1,0 +1,36 @@
+name: Xcode 26 compatibility
+on:
+  push:
+    branches: [ci/compatibility-0.3.0]
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check Swift and packaging tests
+        run: |
+          xcodebuild -version
+          swift test
+          python3 -B -m unittest discover -s Tools/Signing -p 'test_*.py'
+          xcrun swiftc -typecheck Tools/Signing/BuildStatus.swift
+      - name: Build Apple silicon Mac app and widget
+        run: |
+          xcodebuild -quiet -project InboxRelay.xcodeproj -scheme InboxRelayMac \
+            -configuration Release -destination generic/platform=macOS \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) INBOXRELAY_TESTFLIGHT' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          python3 Tools/package_build.py Mac
+      - name: Build iOS app and widget
+        run: |
+          xcodebuild -quiet -project InboxRelay.xcodeproj -scheme InboxRelayPhone \
+            -configuration Release -destination generic/platform=iOS \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Launch iPhone simulator
+        run: python3 Tools/package_build.py Phone
