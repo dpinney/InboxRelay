@@ -60,3 +60,44 @@ public struct MailSnapshot: Equatable, Sendable {
         reminderPartial = fresh?.partial ?? false
     }
 }
+
+/// The app can be used without installing the widget. Reuse a recent
+/// reading on activation and limit retries while offline or switching apps.
+struct MailRefreshPolicy {
+    private var lastAttempt: Date?
+
+    mutating func recordAttempt(at now: Date = Date()) {
+        lastAttempt = now
+    }
+
+    func shouldRefresh(connected: Bool, mailDate: Date?, activating: Bool, now: Date = Date()) -> Bool {
+        guard connected else { return false }
+        if let lastAttempt, (0..<60).contains(now.timeIntervalSince(lastAttempt)) { return false }
+        guard let mailDate else { return true }
+        let age = now.timeIntervalSince(mailDate)
+        return age < -60 || age >= (activating ? 60 : 900)
+    }
+}
+
+/// Optional, read-only Mac heartbeat. No account, addresses, counts, source
+/// names, error strings, message data or commands are part of the format.
+struct RelayCheckIn: Codable, Equatable, Sendable {
+    enum State: String, Codable, Sendable {
+        case checked, catchingUp, needsAttention, paused
+    }
+
+    let state: State
+    let asOf: Date
+
+    static func decode(_ data: Data?, now: Date = Date()) -> Self? {
+        guard let data, data.count <= 256,
+              let sample = try? JSONDecoder().decode(Self.self, from: data),
+              sample.asOf.timeIntervalSince1970 >= 1_577_836_800,
+              sample.asOf <= now.addingTimeInterval(60) else { return nil }
+        return sample
+    }
+
+    func isStale(at now: Date) -> Bool {
+        now.timeIntervalSince(asOf) >= 600 || asOf > now.addingTimeInterval(60)
+    }
+}

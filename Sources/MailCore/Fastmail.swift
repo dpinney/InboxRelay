@@ -128,6 +128,7 @@ public enum Fastmail {
         else { throw MailFailure(message: "Check JMAP token") }
 
         func request<T: Decodable>(_ url: URL, stage: String, body: [String: Any]? = nil) async throws -> T {
+            try Task.checkCancellation()
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
             req.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -180,11 +181,7 @@ public enum Fastmail {
             return response.payload
         }
 
-        let folders = try await call("Mailbox/get", [
-            "accountId": account, "properties": ["id", "role", "totalEmails", "unreadEmails"]
-        ], "counts")
-        guard let list = folders.list else { throw MailFailure(message: "Counts format") }
-        func mailbox(_ role: String) throws -> Mailbox {
+        func mailbox(_ role: String, in list: [Mailbox]) throws -> Mailbox {
             let matching = list.filter { $0.role == role }
             guard matching.count == 1, let box = matching.first, !box.id.isEmpty
             else { throw MailFailure(message: "Check mailboxes") }
@@ -194,13 +191,26 @@ public enum Fastmail {
             return box
         }
 
-        let inbox = try mailbox("inbox")
-        let drafts = try mailbox("drafts")
-        guard inbox.id != drafts.id else { throw MailFailure(message: "Check mailboxes") }
-        var unread = inbox.unreadEmails + drafts.unreadEmails
-        // Only overlapping unread sets need a union. Ask for a total with
-        // no IDs and use the same keyword rules as Mailbox.unreadEmails.
-        if inbox.unreadEmails > 0 && drafts.unreadEmails > 0 {
+        // A read or delivery between the two calls can invalidate the union.
+        // Retry the pair once, never retry an HTTP, JMAP or format error.
+        for _ in 0..<2 {
+            // A slow follow-up query should not make an earlier mailbox
+            // sample supersede a newer app or widget refresh.
+            let asOf = Date()
+            let folders = try await call("Mailbox/get", [
+                "accountId": account, "properties": ["id", "role", "totalEmails", "unreadEmails"]
+            ], "counts")
+            guard let list = folders.list else { throw MailFailure(message: "Counts format") }
+            let inbox = try mailbox("inbox", in: list)
+            let drafts = try mailbox("drafts", in: list)
+            guard inbox.id != drafts.id else { throw MailFailure(message: "Check mailboxes") }
+            let unread = inbox.unreadEmails + drafts.unreadEmails
+            func counts(_ unique: Int) -> Counts {
+                Counts(inbox: inbox.totalEmails, drafts: drafts.totalEmails, unread: unique, asOf: asOf)
+            }
+            guard inbox.unreadEmails > 0 && drafts.unreadEmails > 0 else { return counts(unread) }
+
+            // Only overlapping unread sets need a union. Request no IDs.
             let conditions: [[String: Any]] = [
                 ["operator": "OR", "conditions": [["inMailbox": inbox.id], ["inMailbox": drafts.id]]],
                 ["notKeyword": "$seen"], ["notKeyword": "$draft"]
@@ -209,10 +219,12 @@ public enum Fastmail {
                 "accountId": account, "limit": 0, "calculateTotal": true, "collapseThreads": false,
                 "filter": ["operator": "AND", "conditions": conditions]
             ], "unique")
-            guard let total = union.total, total >= max(inbox.unreadEmails, drafts.unreadEmails),
-                  total <= unread else { throw MailFailure(message: "Counts changed") }
-            unread = total
+            guard let total = union.total, (0...9_007_199_254_740_991).contains(total)
+            else { throw MailFailure(message: "Unread format") }
+            if total >= max(inbox.unreadEmails, drafts.unreadEmails), total <= unread {
+                return counts(total)
+            }
         }
-        return Counts(inbox: inbox.totalEmails, drafts: drafts.totalEmails, unread: unread, asOf: Date())
+        throw MailFailure(message: "Counts changed")
     }
 }

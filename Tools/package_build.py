@@ -76,7 +76,7 @@ def package(flavor):
     platform = "Mac" if mac else "Phone"
     name = "InboxRelay" + platform
     temp = Path(os.environ["RUNNER_TEMP"])
-    products = temp / "DerivedData/Build/Products"
+    products = temp / ("DerivedStandalone" if standalone else "DerivedData") / "Build/Products"
     source = products / ("Release" if mac else "Release-iphoneos") / (name + ".app")
     require(source.is_dir(), "Release product missing")
     label = "InboxRelay-Mac-Standalone" if standalone else name + "-Unsigned"

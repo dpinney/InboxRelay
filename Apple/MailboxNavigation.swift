@@ -27,8 +27,10 @@ private enum MacMailbox {
         """
         var error: NSDictionary?
         guard let script = NSAppleScript(source: source) else { return "Couldn’t start Mail automation." }
-        let result = script.executeAndReturnError(&error)
-        if result != nil && error == nil { return nil }
+        // Xcode imports a nonoptional descriptor. Check the supplied
+        // error dictionary before reporting success.
+        _ = script.executeAndReturnError(&error)
+        if error == nil { return nil }
         if (error?[NSAppleScript.errorNumber] as? NSNumber)?.intValue == -1743 {
             return "Allow InboxRelay to control Mail in System Settings → Privacy & Security → Automation, then try again."
         }
@@ -150,7 +152,7 @@ struct MailboxHost<Content: View>: View {
                         #else
                         Text("InboxRelay Mail").tag(MailboxMode.bundled)
                         Text("Mail Counts iPhone").tag(MailboxMode.counts)
-                        Text("MailInbox / MailDrafts").tag(MailboxMode.mobile)
+                        Text("Separate Mail shortcuts").tag(MailboxMode.mobile)
                         #endif
                         Text("Separate InboxRelay shortcuts").tag(MailboxMode.individual)
                     }
@@ -185,9 +187,9 @@ struct MailboxHost<Content: View>: View {
                     }
                 }
                 #endif
-                if mode == .individual {
+                if let name = selected.individualShortcutName(mode) {
                     Section {
-                        Text("Use only if you created a shortcut called InboxRelay \(selected.title) with Mail’s Open Mailbox action.")
+                        Text("Use only if you created a shortcut called \(name) with Mail’s Open Mailbox action.")
                     }
                 }
                 Section {

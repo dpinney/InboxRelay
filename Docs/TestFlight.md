@@ -2,6 +2,12 @@
 
 GitHub builds the Mac and iPhone apps with their widgets. For private testing, the workflow uploads each app to its own record with **TestFlight Internal Only** enabled. It never submits for App Store review. There is no cable or local build step to install a beta.
 
+## Updating an existing install
+
+In TestFlight, update **InboxRelay** on iPhone or **InboxRelay for Mac** on the Mac. Use the native Mac build on Apple silicon. It includes the archive and Mail automation. The apps share source code and a release number, with a separate signed binary for each platform. Keep your existing tokens and shortcuts.
+
+For a quick check, open Mail on each device, refresh and compare the two timestamps. A Fastmail refresh works even with the other device asleep. With archive status sharing enabled on the Mac, check the iPhone after the next archive pass and iCloud sync. The two sharing switches are independent.
+
 ## One-time setup in your browser
 
 1. In [App Store Connect → Apps](https://appstoreconnect.apple.com/apps), create or reuse two app records. Choose the existing iOS host ID for **InboxRelay** and the existing macOS host ID ending in `.mac` for **InboxRelay for Mac**. Example SKUs are `inboxrelay-ios` and `inboxrelay-mac`. Use unique names if needed. The two `.widget` IDs are embedded extensions, so they need no app records.
@@ -17,7 +23,7 @@ GitHub builds the Mac and iPhone apps with their widgets. For private testing, t
    -----END PRIVATE KEY-----
    ```
 
-5. Open [Actions → Swift](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml) and choose **Run workflow → main** once. Saving the secret alone does not start a run. Later owner pushes to main upload both builds automatically. Wait for the **Internal TestFlight** summaries and then for Apple to finish processing. An upload receipt alone does not guarantee availability. Check each app’s TestFlight tab for processing issues.
+5. Open [Actions → Swift](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml) and choose **Run workflow → main** once. Saving the secret alone does not start a run. Later owner pushes to main upload both builds automatically. Wait for the **Internal TestFlight** summaries and then for Apple to finish processing. After upload the job checks the exact platform, release version and build number for up to eight minutes using a read-only App Store Connect query. Only a valid, unexpired build in internal testing counts as confirmed. If processing is still pending or the lookup fails, check TestFlight before starting another upload. A new deployment must set the two numeric app IDs in `Tools/Signing/build_status.py` for these checks.
 
 Install [TestFlight](https://testflight.apple.com/) on both devices. Accept the invitations, install the matching app on each device, and turn on **Automatic Updates**. Add InboxRelay from the widget gallery after first launch. Each build is valid for 90 days. To refresh an unchanged beta, run the workflow again before it expires.
 

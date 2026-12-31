@@ -38,6 +38,13 @@ struct ArchiveView: View {
                 }
                 Divider()
                 #if !INBOXRELAY_STANDALONE
+                if controller.username != nil {
+                    Toggle("Share archive status with iPhone", isOn: Binding(
+                        get: { controller.sharingStatus }, set: { controller.changeStatusSharing($0) }))
+                        .disabled(controller.busy || replacing)
+                    Text("Only the last check time and status go to iCloud. Turn this off to remove the shared status.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Toggle("Open InboxRelay at login", isOn: Binding(
                     get: { controller.login }, set: { controller.setLogin($0) }))
                 #endif

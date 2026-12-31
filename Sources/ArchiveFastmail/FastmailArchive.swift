@@ -87,11 +87,21 @@ public struct FastmailArchive: ArchiveDestination {
         let result = try await client.call(api, "Email/get", [
             "accountId": accountID, "ids": ids, "properties": ["id", "messageId"]
         ])
-        guard let list = result.list, list.count == ids.count, Set(list.map(\.id)) == Set(ids)
+        guard let list = result.list, list.count == ids.count, Set(list.map(\.id)) == Set(ids),
+              result.notFound?.isEmpty != false
         else { throw Failure.invalidReply }
         // RFC 8621 §4.1.2.5 drops the angle brackets.
         let wanted = String(event.messageID.dropFirst().dropLast())
-        return list.contains { $0.messageId == [wanted] }
+        if list.contains(where: { $0.messageId == [wanted] }) { return true }
+        // A fuzzy hit is safe to dismiss only when we can read its ID.
+        // Otherwise leave the item queued for a fresh check before import.
+        let invalid = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>"))
+        for candidate in list {
+            guard let values = candidate.messageId, values.count == 1,
+                  let id = values.first, !id.isEmpty, id.rangeOfCharacter(from: invalid) == nil
+            else { throw Failure.invalidReply }
+        }
+        return false
     }
 
     /// A timed-out upload can leave an unreferenced blob but cannot create
@@ -175,6 +185,7 @@ private struct Reply: Decodable {
 
     let accountId, type: String?
     let list: [Object]?
+    let notFound: [String]?
     let ids: [String]?
     let total: Int?
     let created: [String: Object]?

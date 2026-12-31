@@ -44,6 +44,21 @@ final class MailboxRouteTests: XCTestCase {
         XCTAssertNil(MailboxRoute(failedShortcut: URL(string: "other://setup/drafts")!))
     }
 
+    func testSetupNamesMatchThePerMailboxShortcuts() throws {
+        for route in MailboxRoute.allCases {
+            for (mode, prefix) in [(MailboxMode.mobile, "Mail"), (.individual, "InboxRelay ")] {
+                let name = try XCTUnwrap(route.individualShortcutName(mode))
+                XCTAssertEqual(name, prefix + route.title)
+                let url = try XCTUnwrap(route.shortcut(mode))
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertEqual(items?.first { $0.name == "name" }?.value, name)
+            }
+            for mode: MailboxMode in [.appleMail, .counts, .bundled] {
+                XCTAssertNil(route.individualShortcutName(mode))
+            }
+        }
+    }
+
     func testShortcutNamesInputsAndErrors() throws {
         for route in MailboxRoute.allCases {
             let url = try XCTUnwrap(route.shortcut(.bundled))

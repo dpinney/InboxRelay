@@ -32,6 +32,15 @@ enum MailboxRoute: String, CaseIterable, Identifiable, Sendable {
         self = route
     }
 
+    // Setup must display the exact name that Shortcuts will receive.
+    func individualShortcutName(_ mode: MailboxMode) -> String? {
+        switch mode {
+        case .individual: return "InboxRelay " + title
+        case .mobile: return "Mail" + title
+        default: return nil
+        }
+    }
+
     func shortcut(_ mode: MailboxMode) -> URL? {
         var name: String
         var passTitle = false
@@ -40,10 +49,9 @@ enum MailboxRoute: String, CaseIterable, Identifiable, Sendable {
         case .bundled:
             name = MailboxMode.bundledName
             passTitle = true
-        case .individual:
-            name = "InboxRelay " + title
-        case .mobile:
-            name = "Mail" + title
+        case .individual, .mobile:
+            guard let individual = individualShortcutName(mode) else { return nil }
+            name = individual
         case .counts:
             #if os(macOS)
             name = "Mail Counts Mac"
