@@ -57,16 +57,31 @@ public enum MailIndexReader {
         sqlite3_busy_timeout(db, 1_000)
         let begin = "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;"
         guard sqlite3_exec(db, begin, nil, nil, nil) == SQLITE_OK else { throw failure(db) }
-        // Keep the date and dictionary lookups in the same SQLite snapshot.
+        // Check the physical tables and fields in the same snapshot as the
+        // counts. A view or generated replacement can otherwise confirm zero.
+        try rows(db, """
+            SELECT (SELECT count(*) FROM pragma_table_list
+                    WHERE schema='main' AND type='table'
+                      AND name COLLATE NOCASE IN ('messages','message_global_data')),
+                   (SELECT count(*) FROM pragma_table_xinfo('messages', 'main')
+                    WHERE hidden=0 AND name COLLATE NOCASE IN ('message_id','global_message_id','deleted','flags')),
+                   (SELECT count(*) FROM pragma_table_xinfo('message_global_data', 'main')
+                    WHERE hidden=0 AND name='read_later_date' COLLATE NOCASE)
+            """) { row in
+            guard try integer(row, 0) == 2, try integer(row, 1) == 4, try integer(row, 2) == 1 else {
+                throw MailIndexError.unsupportedIndex
+            }
+        }
+
         // Closing the read-only connection ends the read transaction.
         var messages = Set<Message>()
         let dated = """
-            SELECT m.message_id, m.global_message_id, m.ROWID, g.read_later_date
-            FROM message_global_data g JOIN messages m ON m.global_message_id = g.ROWID
-            WHERE (g.read_later_date > 0 OR g.read_later_date < 0)
-                AND m.deleted = 0 AND (m.flags & 2) = 0
+            SELECT m.message_id, m.global_message_id, m.ROWID, g.read_later_date, m.deleted, m.flags
+            FROM main.message_global_data g JOIN main.messages m ON m.global_message_id = g.ROWID
+            WHERE g.read_later_date > 0 OR g.read_later_date < 0
             """
         try rows(db, dated) { row in
+            guard try isActive(row, deleted: 4, flags: 5) else { return }
             guard [SQLITE_INTEGER, SQLITE_FLOAT].contains(sqlite3_column_type(row, 3)) else {
                 throw MailIndexError.unsupportedIndex
             }
@@ -88,10 +103,11 @@ public enum MailIndexReader {
             let batch = ids[offset...].prefix(400)
             let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
             let matching = """
-                SELECT DISTINCT message_id FROM messages
-                WHERE message_id IN (\(placeholders)) AND deleted = 0 AND (flags & 2) = 0
+                SELECT message_id, deleted, flags FROM main.messages
+                WHERE message_id IN (\(placeholders))
                 """
             try rows(db, matching, parameters: batch) { row in
+                guard try isActive(row, deleted: 1, flags: 2) else { return }
                 messages.insert(.hash(try integer(row, 0)))
             }
         }
@@ -132,6 +148,12 @@ public enum MailIndexReader {
             if !payload.isEmpty && !deleted(payload) { keys.insert(id) }
         }
         return keys
+    }
+
+    // SQLite's bitwise operators coerce nonnumeric text to zero, and WHERE
+    // silently drops NULL. Neither is evidence of a valid deletion state.
+    private static func isActive(_ row: OpaquePointer, deleted: Int32, flags: Int32) throws -> Bool {
+        try integer(row, deleted) == 0 && (integer(row, flags) & 2) == 0
     }
 
     private static func integer(_ row: OpaquePointer, _ index: Int32) throws -> Int64 {
