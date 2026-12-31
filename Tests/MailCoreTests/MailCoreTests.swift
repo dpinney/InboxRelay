@@ -23,6 +23,27 @@ final class MailCoreTests: XCTestCase {
         XCTAssertNil(ReminderSummary(count: 1, asOf: now.addingTimeInterval(600), partial: false).replacing(nil, now: now))
     }
 
+    func testClockCorrectionDoesNotFreezeMailCounts() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = Counts(inbox: 4, drafts: 1, unread: 0, asOf: now.addingTimeInterval(7200))
+        let refreshed = Counts(inbox: 7, drafts: 2, unread: 3, asOf: now)
+        XCTAssertNil(first.replacing(nil, now: now))
+        XCTAssertEqual(refreshed.replacing(first, now: now), refreshed)
+        XCTAssertEqual(first.replacing(refreshed, now: now), refreshed)
+        XCTAssertNil(first.replacing(first, now: now))
+    }
+
+    func testMailCountsKeepNewerReadingsAndAllowOneMinuteOfSkew() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let current = Counts(inbox: 6, drafts: 2, unread: 2, asOf: now)
+        let newer = Counts(inbox: 7, drafts: 1, unread: 1, asOf: now.addingTimeInterval(60))
+        let tied = Counts(inbox: 8, drafts: 1, unread: 1, asOf: now)
+        XCTAssertEqual(newer.replacing(nil, now: now), newer)
+        XCTAssertEqual(current.replacing(newer, now: now), newer)
+        XCTAssertEqual(tied.replacing(current, now: now), tied)
+        XCTAssertEqual(newer.replacing(current, now: now.addingTimeInterval(-1)), current)
+    }
+
     private func response(_ request: URLRequest, _ body: Any) throws -> (Data, URLResponse) {
         (try JSONSerialization.data(withJSONObject: body),
          HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)

@@ -131,12 +131,10 @@ enum RelayBridge {
 
     static func connected() -> Bool { (try? account()) != nil }
 
-    private static func latest(_ account: Connection) -> Counts {
+    private static func latest(_ account: Connection) -> Counts? {
         guard let item = try? SharedVault.read(CachedMail.self, "latest"),
-              item.revision == account.revision, item.counts.asOf >= account.initial.asOf,
-              item.counts.asOf <= Date().addingTimeInterval(60)
-        else { return account.initial }
-        return item.counts
+              item.revision == account.revision else { return account.initial.replacing(nil) }
+        return item.counts.replacing(account.initial)
     }
 
     static func connect(token: String) async throws -> MailSnapshot {
@@ -159,14 +157,14 @@ enum RelayBridge {
         let fresh = try await Fastmail.fetch(token: start.token)
         try Task.checkCancellation()
         if let active = try account(), active.revision == start.revision,
-           fresh.asOf >= latest(active).asOf {
+           fresh.replacing(latest(active)) == fresh {
             try SharedVault.write(CachedMail(revision: active.revision, counts: fresh), "latest")
         }
         return snapshot()
     }
 
     static func snapshot() -> MailSnapshot {
-        let mail = (try? account()).map { latest($0) }
+        let mail = (try? account()).flatMap { latest($0) }
         // A locked Keychain or an unavailable reminder source must not hide
         // valid readings from the other source.
         return MailSnapshot(mail: mail, reminder: try? readReminder())
