@@ -75,23 +75,27 @@ def main():
         raise SystemExit("Run only in the unsigned hosted build job")
     udid = phone()
     root = Path(os.environ["RUNNER_TEMP"])
-    try:
-        simctl("boot", udid)
-        with tempfile.TemporaryDirectory(dir=root) as derived:
-            subprocess.run([
-                "xcodebuild", "-quiet", "-project", "InboxRelay.xcodeproj", "-scheme", "InboxRelayPhone",
-                "-configuration", "Release", "-destination", "platform=iOS Simulator,id=" + udid,
-                "-derivedDataPath", derived, "RELAY_BASE_ID=local.inboxrelay.smoke", "ONLY_ACTIVE_ARCH=YES",
-                "COMPILER_INDEX_STORE_ENABLE=NO", "CODE_SIGN_IDENTITY=-", "build",
-            ], check=True, timeout=600)
+    with tempfile.TemporaryDirectory(dir=root) as derived:
+        # Booting a fresh runtime competes with the Swift compiler on the
+        # hosted Mac. Finish compilation before starting that simulator.
+        print("Building Release for the iPhone simulator.", flush=True)
+        subprocess.run([
+            "xcodebuild", "-quiet", "-project", "InboxRelay.xcodeproj", "-scheme", "InboxRelayPhone",
+            "-configuration", "Release", "-destination", "platform=iOS Simulator,id=" + udid,
+            "-derivedDataPath", derived, "RELAY_BASE_ID=local.inboxrelay.smoke", "ONLY_ACTIVE_ARCH=YES",
+            "COMPILER_INDEX_STORE_ENABLE=NO", "CODE_SIGN_IDENTITY=-", "build",
+        ], check=True, timeout=900)
+        print("Build complete. Starting the simulator.", flush=True)
+        try:
+            simctl("boot", udid)
             smoke(Path(derived) / "Build/Products/Release-iphonesimulator/InboxRelayPhone.app", udid,
                   root / "InboxRelayPhone.png")
-    finally:
-        # The entire VM is disposable. Preserve any original error.
-        try:
-            simctl("shutdown", udid, timeout=60)
-        except (subprocess.SubprocessError, OSError):
-            print("::warning::Simulator shutdown delayed on the temporary runner.")
+        finally:
+            # The entire VM is disposable. Preserve any original error.
+            try:
+                simctl("shutdown", udid, timeout=60)
+            except (subprocess.SubprocessError, OSError):
+                print("::warning::Simulator shutdown delayed on the temporary runner.")
 
 
 if __name__ == "__main__":

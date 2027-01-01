@@ -258,10 +258,19 @@ private final class LedgerStore {
                     );
                     """)
             }
-            // SQLite treats a zero-byte file as an empty database. Only
-            // initialize a genuinely new path, never replace a lost queue.
-            let table = try query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='events'") { _ in true }
-            guard !table.isEmpty else { throw Failure.corruptRecord }
+            // SQLite treats a zero-byte file as an empty database. A missing
+            // table or a rebuild without the original unique event key must
+            // fail before we can claim or recover any rows.
+            let keys = try query("""
+                SELECT 1 FROM pragma_index_list('events') AS i
+                WHERE i."unique"=1 AND i.partial=0
+                  AND (SELECT count(*) FROM pragma_index_info(i.name))=2
+                  AND (SELECT count(DISTINCT name) FROM pragma_index_info(i.name)
+                       WHERE name IN ('kind','event_id'))=2
+                  AND EXISTS (SELECT 1 FROM pragma_table_info('events')
+                              WHERE name='position' AND type='INTEGER' AND pk=1)
+                """) { _ in true }
+            guard !keys.isEmpty else { throw Failure.corruptRecord }
             if inspectOnly { return }
             try script("""
                 CREATE INDEX IF NOT EXISTS work_queue ON events(stage, position);

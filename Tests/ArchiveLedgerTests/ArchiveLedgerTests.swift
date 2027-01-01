@@ -44,6 +44,18 @@ final class ArchiveLedgerTests: XCTestCase {
         }
     }
 
+    func testRebuiltTableWithoutAUniqueEventKeyCannotResume() throws {
+        let directory = temporaryDirectory()
+        try fixture(directory, """
+            CREATE TABLE events(position INTEGER PRIMARY KEY, kind TEXT NOT NULL,
+              event_id TEXT NOT NULL, stage TEXT NOT NULL, ticket TEXT, UNIQUE(kind,event_id,stage));
+            CREATE UNIQUE INDEX only_done ON events(kind,event_id) WHERE stage='archived';
+            """)
+        XCTAssertThrowsError(try ArchiveLedger(directory: directory)) { error in
+            XCTAssertEqual(error as? ArchiveLedger.Failure, .corruptRecord)
+        }
+    }
+
     func testLegacyUpgradePreservesEveryStageAcrossAFullPage() async throws {
         let directory = temporaryDirectory()
         let page = (0..<128).map { _ in ArchiveEvent(source: .message, id: UUID()) }

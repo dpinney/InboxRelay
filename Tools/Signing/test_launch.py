@@ -55,6 +55,16 @@ class LaunchTests(unittest.TestCase):
         self.assertGreaterEqual(failure.exception.timeout, 300)
         self.assertEqual([c.args[0] for c in calls.call_args_list], ["boot", "bootstatus", "install", "shutdown"])
 
+    def test_slow_compiler_does_not_boot_a_phone_or_hide_the_timeout(self):
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_TEMP": str(self.app)}
+        with patch.dict(os.environ, env, clear=True), patch.object(phone, "phone", return_value="id"), \
+                patch.object(phone, "simctl") as calls, patch("builtins.print"), \
+                patch.object(phone.subprocess, "run", side_effect=subprocess.TimeoutExpired("xcodebuild", 900)), \
+                self.assertRaises(subprocess.TimeoutExpired) as failure:
+            phone.main()
+        self.assertEqual(failure.exception.cmd, "xcodebuild")
+        calls.assert_not_called()
+
     def test_dead_process_still_fails(self):
         for state in ("Z /app/InboxRelayPhone", "S /app/OtherProcess"):
             with patch.object(phone, "simctl", side_effect=["", "", "local.inboxrelay.smoke: 737", ""]), \
