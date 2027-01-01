@@ -9,10 +9,9 @@ struct ArchiveView: View {
     @ObservedObject var controller: ArchiveController
     @Environment(\.scenePhase) private var phase
     @State private var token = ""
-    @State private var replacing = false
     @State private var starting = false
     @State private var disconnecting = false
-    @State private var reviewing: ArchiveEvent?
+    @State private var reviewing: ArchiveLedger.Attempt?
 
     var body: some View {
         ScrollView {
@@ -22,26 +21,32 @@ struct ArchiveView: View {
                 Text("Standalone session · Quitting clears the archive token and stops copying. Select the last stop time when restarting to catch up. Existing mail and deduplication records remain.")
                     .font(.callout).foregroundStyle(.secondary)
                 #endif
+                if let warning = controller.safetyNotice {
+                    Label(warning, systemImage: "exclamationmark.triangle").font(.callout)
+                    Button(controller.settingsUnavailable ? "Retry saved settings" : "Save pause again") {
+                        controller.retrySettings()
+                    }.disabled(controller.busy)
+                }
                 if let note = controller.note {
                     Text(note).foregroundStyle(.orange).font(.callout)
                 }
                 if controller.enabled { live }
-                if controller.inputs[.message] != nil && controller.username != nil { contactNames }
-                sources
-                if !controller.enabled {
+                if controller.inputs[.message] != nil && controller.username != nil && !controller.replacing { contactNames }
+                if !controller.settingsUnavailable { sources }
+                if !controller.enabled && !controller.settingsUnavailable {
                     preview
                     Divider()
                     destination
                     Button("Start archiving…") { starting = true }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!controller.ready || replacing)
+                        .disabled(!controller.ready)
                 }
                 Divider()
                 #if !INBOXRELAY_STANDALONE
                 if controller.username != nil {
                     Toggle("Share archive status with iPhone", isOn: Binding(
                         get: { controller.sharingStatus }, set: { controller.changeStatusSharing($0) }))
-                        .disabled(controller.busy || replacing)
+                        .disabled(controller.busy || controller.replacing)
                     Text("Only the last check time and status go to iCloud. Turn this off to remove the shared status.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -65,17 +70,18 @@ struct ArchiveView: View {
         }
         .alert("Disconnect this archive?", isPresented: $disconnecting) {
             Button("Cancel", role: .cancel) {}
-            Button("Disconnect", role: .destructive) { controller.disconnect(); token = ""; replacing = false }
+            Button("Disconnect", role: .destructive) { controller.disconnect(); token = "" }
         } message: {
             Text("Remove the local writer token and selections. Existing mail and local deduplication records remain.")
         }
         .alert("Have you verified this copy is missing?", isPresented: Binding(
             get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
-        ), presenting: reviewing) { event in
+        ), presenting: reviewing) { attempt in
             Button("Cancel", role: .cancel) {}
-            Button("Retry missing copy", role: .destructive) { controller.retry(event) }
-        } message: { event in
-            Text("Search all Fastmail folders for \(event.messageID) and check the results first. A slow index can make an existing copy look missing. Retrying can create a duplicate.")
+            Button("Retry missing copy", role: .destructive) { controller.retry(attempt) }
+                .disabled(controller.busy || controller.report?.review.contains(attempt) != true)
+        } message: { attempt in
+            Text("Search all Fastmail folders for \(attempt.event.messageID) and check the results first. A slow index can make an existing copy look missing. Retrying can create a duplicate.")
         }
     }
 
@@ -88,7 +94,10 @@ struct ArchiveView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Archive to Fastmail").font(.title.bold())
                 if controller.enabled {
-                    Label("Running on this Mac", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Label("Running on this Mac", systemImage: "desktopcomputer").foregroundStyle(.secondary)
+                } else if controller.safetyNotice != nil {
+                    Label("Stopped on this Mac · Check settings", systemImage: "pause.circle")
+                        .foregroundStyle(.orange)
                 } else {
                     Text("Off · No mail will be imported").foregroundStyle(.secondary)
                 }
@@ -111,13 +120,20 @@ struct ArchiveView: View {
                     metric(counts.queued, "Queued")
                     metric(counts.uncertain, "Review")
                 }
-                Text("All runs for this account. Unscanned history is excluded.").font(.caption).foregroundStyle(.secondary)
+                Text("All runs for this account. Confirmed includes past deliveries, even if later deleted. Unscanned history is excluded.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(ArchiveKind.allCases, id: \.self) { kind in
+                    if controller.inputs[kind] == nil, let pending = result.pendingBySource[kind] {
+                        Text("\(kind.name) is no longer selected · \(pending.queued) queued · \(pending.uncertain) to review")
+                            .font(.callout).foregroundStyle(.orange).privacySensitive()
+                    }
+                }
                 if !result.review.isEmpty {
                     DisclosureGroup("Check unconfirmed copies") {
-                        ForEach(result.review, id: \.self) { event in
+                        ForEach(result.review, id: \.event) { attempt in
                             VStack(alignment: .leading) {
-                                Text(event.messageID).font(.caption.monospaced()).textSelection(.enabled)
-                                Button("I verified it’s missing…") { reviewing = event }.disabled(controller.busy)
+                                Text(attempt.event.messageID).font(.caption.monospaced()).textSelection(.enabled)
+                                Button("I verified it’s missing…") { reviewing = attempt }.disabled(controller.busy)
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                         }
                     }
@@ -125,12 +141,45 @@ struct ArchiveView: View {
             }
             HStack {
                 Button("Check now") { controller.run(manual: true) }.disabled(controller.busy)
-                if let last = controller.lastRun, let report = controller.report {
-                    Text("\(last.formatted(date: .omitted, time: .shortened)) · \(report.imported) imported · \(report.matched) matched")
-                        .font(.callout).foregroundStyle(.secondary)
+                Button(controller.verifying ? "Verifying…" : "Verify recent copies") { controller.verifyRecent() }
+                    .disabled(controller.busy || controller.report?.totals?.archived == 0 || controller.report == nil)
+            }
+            Text("Check now scans from the start date. Verify searches all Fastmail folders for up to five confirmed IDs per selected source, newest logged first. It never restores mail.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let result = controller.verification {
+                verification(result)
+            }
+        }
+    }
+
+    private func verification(_ result: ArchiveVerification) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Spot check · \(result.asOf.formatted())").fontWeight(.medium)
+                Spacer()
+                Button("Dismiss") { controller.dismissVerification() }.disabled(controller.busy)
+            }
+            ForEach(ArchiveKind.allCases, id: \.self) { kind in
+                if let sample = result.sources[kind] {
+                    Text(sample.checked == 0 ? "\(kind.name) · No confirmed copies" :
+                            "\(kind.name) · \(sample.found) of \(sample.checked) found")
+                        .monospacedDigit()
+                }
+            }
+            if !result.missing.isEmpty {
+                Text("Some IDs didn’t match. If you deleted those copies, dismiss this check. Otherwise allow time for indexing and verify again.")
+                    .foregroundStyle(.orange)
+                DisclosureGroup("Show unmatched Message-IDs") {
+                    ForEach(result.missing, id: \.self) { event in
+                        Text(event.messageID).font(.caption.monospaced()).textSelection(.enabled)
+                            .privacySensitive()
+                    }
                 }
             }
         }
+        .font(.callout)
+        .padding(12)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func metric(_ count: Int, _ name: String) -> some View {
@@ -159,7 +208,19 @@ struct ArchiveView: View {
     private var sources: some View {
         VStack(alignment: .leading, spacing: 11) {
             Label(controller.enabled ? "Latest scan" : "Choose synced history", systemImage: "internaldrive").font(.headline)
-            if !controller.enabled {
+            if controller.enabled {
+                if let last = controller.lastRun, let from = controller.scannedFrom, let result = controller.report {
+                    Text("Checked \(last.formatted()) from \(from.formatted()) · \(result.imported) imported · \(result.matched) matched")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let full = controller.schedule.lastFullPass, controller.scannedFrom != controller.since {
+                    Text("Last full scan started \(full.formatted())").font(.caption).foregroundStyle(.secondary)
+                }
+                if let due = controller.schedule.sweepDue {
+                    Text("After wake, InboxRelay scans the full date range again on the first check after \(due.formatted()).")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
                 #if INBOXRELAY_TESTFLIGHT
                 Text("Choose each database’s folder so InboxRelay can read recent SQLite changes. Paste its path with ⇧⌘G. macOS may restrict access. Preview locally before switching over.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -193,17 +254,49 @@ struct ArchiveView: View {
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             #endif
                         }
-                        if let stats = (controller.enabled ? controller.report : controller.preview)?.sources[kind] {
-                            if stats.unavailable { Text("Can’t read this database").foregroundStyle(.orange) }
-                            else {
-                                Text("\(stats.incoming) incoming · \(stats.outgoing) outgoing · \(stats.incomplete) partial · \(stats.skipped) skipped\(stats.limited ? " · more pending" : "")")
-                                    .font(.callout).monospacedDigit()
-                            }
+                        if let result = controller.enabled ? controller.report : controller.preview {
+                            sourceDetails(kind, result)
                         }
                     }
                 }
             }
         }.disabled(controller.busy)
+    }
+
+    @ViewBuilder
+    private func sourceDetails(_ kind: ArchiveKind, _ result: ArchiveReport) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let stats = result.sources[kind] {
+                if stats.unavailable {
+                    Text("Can’t read this database. Check access.").foregroundStyle(.orange)
+                } else if stats.interrupted {
+                    Text("Scan stopped during a Fastmail request.").foregroundStyle(.orange)
+                } else if stats.limited {
+                    Text("Catching up. More records remain.")
+                } else if stats.total == 0 && stats.skipped == 0 {
+                    Text("No matching records in this period.").foregroundStyle(.secondary)
+                }
+                if stats.total > 0 {
+                    Text("\(stats.incoming) incoming · \(stats.outgoing) outgoing · \(stats.incomplete) partial")
+                    if let newest = stats.newest {
+                        Text("Newest seen · \(newest.formatted())").foregroundStyle(.secondary)
+                    }
+                    if controller.enabled {
+                        Text("\(stats.imported) imported · \(stats.matched) matched")
+                    }
+                }
+                if stats.skipped > 0 {
+                    Text("\(stats.skipped) skipped. Check the originals on this Mac.").foregroundStyle(.orange)
+                } else if controller.enabled, let count = controller.schedule.skippedOnFullPass[kind] {
+                    Text("\(count) skipped on the last full scan. Use Check now to rescan.").foregroundStyle(.orange)
+                }
+            } else if result.destinationFailed {
+                Text("Not scanned. Fastmail check failed.").foregroundStyle(.orange)
+            }
+            if let counts = result.pendingBySource[kind] {
+                Text("All runs · \(counts.queued) queued · \(counts.uncertain) to review").foregroundStyle(.orange)
+            }
+        }.font(.callout).monospacedDigit().privacySensitive()
     }
 
     private var preview: some View {
@@ -221,11 +314,11 @@ struct ArchiveView: View {
             }
             Button("Preview locally") { controller.check() }
                 .buttonStyle(.bordered)
-            if controller.preview?.complete == true {
+            if let preview = controller.preview, preview.complete, !preview.needsAttention {
                 Label("Preview complete. Compare these counts with your devices.", systemImage: "checkmark.circle")
                     .font(.callout)
             }
-        }.disabled(controller.busy || controller.inputs.isEmpty)
+        }.disabled(controller.busy || controller.inputs.isEmpty || controller.replacing)
     }
 
     private var destination: some View {
@@ -235,14 +328,17 @@ struct ArchiveView: View {
                 .font(.callout).foregroundStyle(.secondary)
             if let name = controller.username {
                 Text(name).privacySensitive().fontWeight(.medium)
-                if !replacing {
+                if !controller.replacing {
                     HStack {
-                        Button("Replace token") { replacing = true }
+                        Button("Replace token") { controller.replaceToken(true) }
                         Button("Disconnect…", role: .destructive) { disconnecting = true }
                     }
+                } else {
+                    Text("The saved account remains paused. Verify the new token or cancel, then preview again before starting.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            if controller.username == nil || replacing {
+            if controller.username == nil || controller.replacing {
                 #if INBOXRELAY_STANDALONE
                 Text("Use a separate JMAP token with read/write Email access for this session.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -255,9 +351,8 @@ struct ArchiveView: View {
                     Button("Connect") {
                         controller.connect(token)
                         token = ""
-                        replacing = false
-                    }.disabled(token.isEmpty)
-                    if replacing { Button("Cancel") { token = ""; replacing = false } }
+                    }.disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if controller.replacing { Button("Cancel") { token = ""; controller.replaceToken(false) } }
                     Spacer()
                     Link("Fastmail API settings", destination: URL(string: "https://app.fastmail.com/settings/security")!)
                 }

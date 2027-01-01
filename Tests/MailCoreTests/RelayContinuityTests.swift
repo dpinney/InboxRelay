@@ -31,6 +31,30 @@ final class RelayContinuityTests: XCTestCase {
         }
     }
 
+    func testCancelledRequestDoesNotConsumeForegroundRefresh() {
+        var policy = MailRefreshPolicy()
+        let old = now.addingTimeInterval(-180)
+        policy.recordAttempt(at: now)
+        XCTAssertFalse(policy.due(connected: true, mailDate: old, activating: true, busy: true, now: now))
+        policy.cancelled()
+        XCTAssertTrue(policy.due(connected: true, mailDate: old, activating: false, busy: false, now: now))
+        policy.recordAttempt(at: now)
+        XCTAssertFalse(policy.due(connected: true, mailDate: old, activating: true, busy: false, now: now))
+        XCTAssertTrue(policy.due(connected: true, mailDate: old, activating: false, busy: false,
+                                 now: now.addingTimeInterval(60)))
+    }
+
+    func testNewWidgetReadingSatisfiesDeferredActivation() {
+        var policy = MailRefreshPolicy()
+        policy.recordAttempt(at: now)
+        XCTAssertFalse(policy.due(connected: true, mailDate: nil, activating: true, busy: true, now: now))
+        XCTAssertFalse(policy.due(connected: true, mailDate: now, activating: false, busy: false, now: now))
+        XCTAssertFalse(policy.due(connected: true, mailDate: now, activating: false, busy: false,
+                                  now: now.addingTimeInterval(61)))
+        XCTAssertTrue(policy.due(connected: true, mailDate: now, activating: false, busy: false,
+                                 now: now.addingTimeInterval(900)))
+    }
+
     func testArchiveCheckInIsMinimalAndExpiresWithoutAnotherUpdate() throws {
         for state in [RelayCheckIn.State.checked, .catchingUp, .needsAttention, .paused] {
             let reading = RelayCheckIn(state: state, asOf: now)

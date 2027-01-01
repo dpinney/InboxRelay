@@ -72,12 +72,20 @@ public struct ArchiveItem: Sendable {
         self.record = record
     }
 
-    public init(accountID: String, record: HistoryRecord) {
+    static func event(accountID: String, record: HistoryRecord) -> ArchiveEvent {
         let kind = record.kind
         let id = Self.identifier(["event", accountID, kind.rawValue, record.sourceID])
+        return ArchiveEvent(source: kind.source, id: id)
+    }
+
+    public init(accountID: String, record: HistoryRecord) {
+        self.init(accountID: accountID, event: Self.event(accountID: accountID, record: record), record: record)
+    }
+
+    init(accountID: String, event: ArchiveEvent, record: HistoryRecord) {
         let conversation = record.conversationID.isEmpty ? record.sourceID : record.conversationID
-        self.init(event: ArchiveEvent(source: kind.source, id: id),
-                  threadID: Self.identifier(["conversation", accountID, kind.rawValue, conversation]),
+        self.init(event: event,
+                  threadID: Self.identifier(["conversation", accountID, record.kind.rawValue, conversation]),
                   record: record)
     }
 
@@ -98,8 +106,11 @@ public struct ArchiveItem: Sendable {
     }
 }
 
-public protocol ArchiveDestination: Sendable {
+public protocol ArchiveLookup: Sendable {
     var accountID: String { get }
     func contains(_ event: ArchiveEvent) async throws -> Bool
+}
+
+public protocol ArchiveDestination: ArchiveLookup {
     func store(_ item: ArchiveItem) async -> ArchiveLedger.Outcome
 }

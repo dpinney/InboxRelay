@@ -39,13 +39,33 @@ struct ReadOnlyFolder: Sendable {
 
 @MainActor
 final class RelayState: ObservableObject {
-    @Published var snapshot = RelayBridge.snapshot()
-    @Published var connected = RelayBridge.connected()
+    @Published var snapshot = MailSnapshot(mail: nil, reminder: nil)
+    @Published private(set) var setup = MailSetup()
+    @Published private(set) var countsFlagged = false
+    @Published private(set) var settingsIssue: String?
     @Published var busy = false
-    @Published var status: String?
     private var refreshPolicy = MailRefreshPolicy()
+    #if !INBOXRELAY_STANDALONE
+    enum WidgetStatus: Equatable {
+        case checking, unavailable, found(Int)
+    }
+    @Published private(set) var widgets = WidgetStatus.checking
+    private var widgetRequest: UUID?
+
+    func checkWidgets() {
+        let request = UUID()
+        widgetRequest = request
+        WidgetCenter.shared.getCurrentConfigurations { [weak self] result in
+            let count = try? result.get().filter { $0.kind == RelayBridge.kind }.count
+            Task { @MainActor [weak self] in
+                guard let self, self.widgetRequest == request else { return }
+                self.widgets = count.map(WidgetStatus.found) ?? .unavailable
+            }
+        }
+    }
+    #endif
     #if os(iOS)
-    @Published private(set) var checkIn = RelayBridge.archiveCheckIn()
+    @Published private(set) var checkIn: RelayCheckIn?
     #endif
     #if os(macOS)
     #if INBOXRELAY_TESTFLIGHT
@@ -69,6 +89,7 @@ final class RelayState: ObservableObject {
 
     init() {
         RelayBridge.synchronize()
+        update(reload: false)
         #if os(macOS)
         #if INBOXRELAY_TESTFLIGHT
         if let data = UserDefaults.standard.data(forKey: mailBookmark) {
@@ -92,8 +113,10 @@ final class RelayState: ObservableObject {
     }
 
     func update(reload: Bool = true) {
-        snapshot = RelayBridge.snapshot()
-        connected = RelayBridge.connected()
+        let reading = RelayBridge.inspect()
+        snapshot = reading.snapshot
+        setup.inspect(mailDate: snapshot.mailDate, saved: reading.saved.get)
+        countsFlagged = reading.countFlagged
         #if os(iOS)
         checkIn = RelayBridge.archiveCheckIn()
         #endif
@@ -105,32 +128,71 @@ final class RelayState: ObservableObject {
     func refreshIfNeeded(activating: Bool) async {
         // First pick up any newer widget sample and iCloud changes.
         update(reload: false)
-        guard !busy, refreshPolicy.shouldRefresh(connected: connected, mailDate: snapshot.mailDate,
-                                                activating: activating) else { return }
+        guard refreshPolicy.due(connected: setup.connected, mailDate: snapshot.mailDate,
+                                activating: activating, busy: busy) else { return }
         await refresh()
     }
 
-    func refresh(_ newToken: String? = nil) async {
-        guard !busy, !Task.isCancelled else { return }
+    func changeFlagged(_ enabled: Bool) {
+        guard setup.connected, !busy, countsFlagged != enabled else { return }
+        do {
+            try RelayBridge.setFlaggedEnabled(enabled)
+            settingsIssue = nil
+            update(reload: !enabled)
+            if enabled { Task { await refresh() } }
+        } catch {
+            settingsIssue = "Couldn’t change the flagged count. Unlock this device and try again."
+            update(reload: false)
+        }
+    }
+
+    func clearTokenIssue() { setup.clearTokenIssue() }
+
+    func checkNow() async {
+        #if !INBOXRELAY_STANDALONE
+        checkWidgets()
+        #endif
+        #if os(macOS)
+        readReminders()
+        #endif
+        update(reload: false)
+        if setup.connected { await refresh() }
+    }
+
+    @discardableResult
+    func refresh(_ newToken: String? = nil) async -> Bool {
+        guard !busy, !Task.isCancelled else { return false }
+        if newToken != nil {
+            // Recheck the vault immediately before starting a credential test.
+            update(reload: false)
+            guard setup.canEnterToken else { return false }
+        }
         busy = true
         refreshPolicy.recordAttempt()
         defer { busy = false }
         do {
-            if let newToken { _ = try await RelayBridge.connect(token: newToken) }
-            else { _ = try await RelayBridge.refresh() }
-            status = nil
-            update()
+            if let newToken { try await RelayBridge.connect(token: newToken) }
+            else { try await RelayBridge.refresh() }
+            setup.succeeded(connectedNewToken: newToken != nil)
+            if newToken != nil { settingsIssue = nil }
+            update(reload: false)
+            #if !INBOXRELAY_STANDALONE
+            if setup.connected { WidgetCenter.shared.reloadTimelines(ofKind: RelayBridge.kind) }
+            #endif
+            return setup.connected
         } catch {
-            if !Task.isCancelled { status = error.localizedDescription }
             // Don't trigger a second fetch from WidgetKit on a network error.
             update(reload: false)
+            if Task.isCancelled { refreshPolicy.cancelled() }
+            else { setup.failed(error, testingToken: newToken != nil) }
+            return false
         }
     }
 
     func disconnect() {
         guard !busy else { return }
-        do { try RelayBridge.disconnect(); status = nil }
-        catch { status = error.localizedDescription }
+        do { try RelayBridge.disconnect(); setup = MailSetup(); settingsIssue = nil }
+        catch { settingsIssue = "Couldn’t finish disconnecting. Unlock this device and try again." }
         update()
     }
 
@@ -233,7 +295,23 @@ final class RelayState: ObservableObject {
                 try RelayBridge.publish(value, sync: share)
                 reminderStatus = result.partial ? "Some reminder records could not be verified." : nil
                 update()
-            } catch { reminderStatus = error.localizedDescription }
+            } catch {
+                guard selected == folder else { return }
+                if let problem = error as? MailIndexError {
+                    switch problem {
+                    case .unavailable:
+                        reminderStatus = "Can’t read MailData. Choose the active folder again and allow macOS access."
+                    case .missingReminderMetadata:
+                        reminderStatus = "No reminder data found. Confirm the active MailData folder and check again after Mail syncs."
+                    default:
+                        reminderStatus = problem.localizedDescription
+                    }
+                } else if let failure = error as? MailFailure {
+                    reminderStatus = failure.message
+                } else {
+                    reminderStatus = "Couldn’t finish reading MailData. Choose the folder again to renew access."
+                }
+            }
         }
     }
     #endif
@@ -286,8 +364,7 @@ private struct RelayMenu: View {
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
         Button("Refresh counts") {
-            state.readReminders()
-            Task { await state.refresh() }
+            Task { await state.checkNow() }
         }
         .disabled(state.busy || state.reading)
         Divider()
@@ -295,6 +372,12 @@ private struct RelayMenu: View {
             Text(archive.menuSummary)
             Button("Check archive now") { archive.run(manual: true) }.disabled(archive.busy)
             Button("Pause archive") { archive.pause() }
+            Divider()
+        } else if archive.safetyNotice != nil {
+            Text(archive.settingsUnavailable ? "Archive settings unavailable" : "Archive pause needs attention")
+            if !archive.settingsUnavailable {
+                Button("Save archive pause again") { archive.retrySettings() }.disabled(archive.busy)
+            }
             Divider()
         }
         Button("Quit InboxRelay") { NSApplication.shared.terminate(nil) }
@@ -311,6 +394,8 @@ private struct RelayHome: View {
     @State private var credential = ""
     @State private var replacing = false
     @State private var removing = false
+    @AppStorage("mailboxMode.v2") private var savedMode = ""
+    @AppStorage("mailboxShortcutReady.v1") private var installed = false
 
     var body: some View {
         ScrollView {
@@ -320,10 +405,7 @@ private struct RelayHome: View {
                     Spacer()
                     if state.busy { ProgressView().controlSize(.small) }
                     Button {
-                        #if os(macOS)
-                        state.readReminders()
-                        #endif
-                        Task { await state.refresh() }
+                        Task { await state.checkNow() }
                     } label: { Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(state.busy)
@@ -340,24 +422,30 @@ private struct RelayHome: View {
                 #endif
                 fastmail
                 Divider()
+                mailboxSetup
+                #if !INBOXRELAY_STANDALONE
+                Divider()
+                widgetSetup
+                #endif
+                Divider()
                 reminders
                 #if os(iOS)
                 Divider()
                 archiveStatus
                 #endif
-                Divider()
-                Button(action: configure) {
-                    Label("Mailbox taps", systemImage: "arrow.up.forward.app")
-                }
             }
             .padding(20).frame(maxWidth: 540)
         }
         .frame(maxWidth: .infinity)
         #if os(iOS)
-        .refreshable { await state.refresh() }
+        .refreshable { await state.checkNow() }
         #endif
         .task(id: phase) {
             guard phase == .active else { return }
+            #if !INBOXRELAY_STANDALONE
+            state.checkWidgets()
+            #endif
+            if replacing || removing { state.update(reload: false) }
             var activating = true
             while !Task.isCancelled {
                 if !replacing && !removing {
@@ -378,53 +466,181 @@ private struct RelayHome: View {
         .alert("Remove Fastmail from this device?", isPresented: $removing) {
             Button("Cancel", role: .cancel) {}
             Button("Disconnect", role: .destructive) { state.disconnect(); credential = "" }
+        } message: {
+            Text("This removes the token and cached mail counts here. The Mac archive uses a separate connection.")
         }
     }
 
     private var fastmail: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Fastmail", systemImage: "envelope").font(.headline)
-            if !state.connected || replacing {
-                #if INBOXRELAY_STANDALONE
-                Text("Use a read-only JMAP token with Email access for this session.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                #else
-                Text("Use a read-only JMAP token with Email access. It stays in this device’s Keychain.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                #endif
-                SecureField("Fastmail token", text: $credential)
-                    .textFieldStyle(.roundedBorder).privacySensitive()
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                HStack {
-                    Button(state.connected ? "Replace" : "Connect") {
-                        let token = credential
-                        credential = ""
-                        Task {
-                            await state.refresh(token)
-                            if state.status == nil { replacing = false }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(credential.isEmpty || state.busy)
-                    if replacing {
-                        Button("Cancel") { replacing = false; credential = "" }.disabled(state.busy)
-                    }
-                    Spacer()
-                    Link("API settings", destination: URL(string: "https://app.fastmail.com/settings/security")!)
+            Label(state.setup.connected || !state.setup.canEnterToken ? "Fastmail" : "Connect Fastmail",
+                  systemImage: "envelope").font(.headline)
+            if case .unavailable(let issue) = state.setup.access {
+                warning(issue.rawValue)
+                Button("Check again") { Task { await state.checkNow() } }.disabled(state.busy)
+                if issue == .unreadable {
+                    Button("Remove unreadable connection…", role: .destructive) { removing = true }
+                        .disabled(state.busy)
                 }
+            } else if !state.setup.connected || replacing {
+                tokenForm
             } else {
-                HStack {
-                    Button("Replace token") { replacing = true }
-                    Spacer()
-                    Button("Disconnect", role: .destructive) { removing = true }
-                }.disabled(state.busy)
+                connectionDetails
             }
-            if let message = state.status { Text(message).font(.caption).foregroundStyle(.orange) }
+            if let message = state.settingsIssue {
+                warning(message)
+                if state.setup.access == .absent {
+                    Button("Retry clearing cached counts") { state.disconnect() }.disabled(state.busy)
+                }
+            }
+        }
+        .font(.subheadline)
+    }
+
+    private var tokenForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Link(destination: URL(string: "https://app.fastmail.com/settings/security")!) {
+                Label("Open Fastmail settings", systemImage: "arrow.up.right.square")
+            }
+            Text("Choose Manage API tokens → New API token. Select JMAP, Read-only access and Email. Paste the generated token below.")
+            if replacing && state.countsFlagged {
+                Text("After replacing the token, turn on flagged counts again if needed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            SecureField("Fastmail token", text: $credential)
+                .textFieldStyle(.roundedBorder)
+                .privacySensitive()
+                .autocorrectionDisabled()
+                .disabled(state.busy)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .submitLabel(.go)
+                #endif
+                .onSubmit { connect() }
+            HStack {
+                Button(state.setup.connected ? "Verify and replace" : "Verify and connect") { connect() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canConnect)
+                if replacing {
+                    Button("Cancel") {
+                        state.clearTokenIssue()
+                        replacing = false
+                        credential = ""
+                    }.disabled(state.busy)
+                }
+            }
+            if let issue = state.setup.tokenIssue { warning(issue.rawValue) }
+            #if INBOXRELAY_STANDALONE
+            Text("InboxRelay requests counts only. Quitting clears this token.")
+                .font(.caption).foregroundStyle(.secondary)
+            #else
+            Text("InboxRelay requests counts only. It checks the token before saving it in this device’s Keychain.")
+                .font(.caption).foregroundStyle(.secondary)
+            #endif
         }
     }
+
+    private var canConnect: Bool {
+        !state.busy && state.setup.canEnterToken && !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func connect() {
+        guard canConnect else { return }
+        let token = credential
+        credential = ""
+        Task {
+            if await state.refresh(token) { replacing = false }
+        }
+    }
+
+    private var connectionDetails: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let issue = state.setup.connectionIssue { warning(issue.rawValue) }
+            if let stamp = state.snapshot.mailDate {
+                TimelineView(.everyMinute) { tick in
+                    let stale = tick.date.timeIntervalSince(stamp) >= 3600 || stamp.timeIntervalSince(tick.date) > 60
+                    let healthy = !stale && state.setup.connectionIssue == nil
+                    Label("Last successful check \(stamp.formatted(date: .abbreviated, time: .shortened))",
+                          systemImage: healthy ? "checkmark.circle" : "clock")
+                        .foregroundStyle(healthy ? Color.secondary : Color.orange)
+                }
+            } else if !state.busy && state.setup.connectionIssue == nil {
+                Text("Token saved. Check the connection to load counts.").foregroundStyle(.secondary)
+            }
+            Button("Check connection") { Task { await state.checkNow() } }
+                .disabled(state.busy)
+            Toggle("Count flagged messages", isOn: Binding(
+                get: { state.countsFlagged }, set: { state.changeFlagged($0) }
+            )).disabled(state.busy)
+            Text("Adds one count-only request across Fastmail on this device.")
+                .font(.caption).foregroundStyle(.secondary)
+            if state.countsFlagged && state.snapshot.flagged == nil && !state.busy && state.setup.connectionIssue == nil {
+                warning("Flagged count unavailable. Check the connection again.")
+            }
+            DisclosureGroup("Manage connection") {
+                HStack {
+                    Button("Replace token") { state.clearTokenIssue(); replacing = true }
+                    Spacer()
+                    Button("Disconnect", role: .destructive) { removing = true }
+                }.padding(.vertical, 6).disabled(state.busy)
+            }
+        }
+    }
+
+    private func warning(_ message: String) -> some View {
+        Label {
+            Text(message).font(.subheadline)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
+    }
+
+    private var mailboxSetup: some View {
+        Button(action: configure) {
+            HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label("Mailbox taps", systemImage: "arrow.up.forward.app").font(.headline)
+                    Text(MailboxMode.current(savedMode).setupHint(installed: installed))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    #if !INBOXRELAY_STANDALONE
+    private var widgetSetup: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 8) {
+                #if os(macOS)
+                Text("Control-click the desktop, choose Edit Widgets and search for InboxRelay.")
+                #else
+                Text("Touch and hold the Home Screen, choose Edit → Add Widget and search for InboxRelay.")
+                #endif
+                Text("Choose a size. Use Edit Widget to change the featured count.")
+                Button("Check for widgets") { state.checkWidgets() }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 8).font(.subheadline)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Label("Widgets", systemImage: "square.grid.2x2").font(.headline)
+                Group {
+                    switch state.widgets {
+                    case .checking: Text("Checking this device…")
+                    case .unavailable: Text("Couldn’t check widgets. Try again.")
+                    case .found(0): Text("How to add a widget")
+                    case .found(1): Text("1 widget on this device")
+                    case .found(let count): Text("\(count) widgets on this device")
+                    }
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
+    #endif
 
     #if os(iOS)
     private var archiveStatus: some View {
@@ -433,8 +649,8 @@ private struct RelayHome: View {
             if let sample = state.checkIn {
                 TimelineView(.everyMinute) { tick in
                     VStack(alignment: .leading, spacing: 5) {
-                        if sample.isStale(at: tick.date) {
-                            Label("No recent update", systemImage: "clock").foregroundStyle(.orange)
+                        if sample.isStale(at: tick.date) && sample.state != .paused {
+                            warning("No recent update. Check that your Mac is awake and running InboxRelay. iCloud can take time to sync.")
                         }
                         Text(checkInLabel(sample.state))
                         Text(sample.asOf, format: .dateTime.month().day().hour().minute())
@@ -464,9 +680,17 @@ private struct RelayHome: View {
         VStack(alignment: .leading, spacing: 9) {
             Label("Apple Mail · Remind Me", systemImage: "clock").font(.headline)
             #if os(macOS)
-            Text("Read reminder metadata across all local Mail accounts every ten minutes while InboxRelay runs. Select ~/Library/Mail/V…/MailData. macOS may ask for access.")
+            if state.folder == nil {
+                Text("Optional. Choose ~/Library/Mail/V…/MailData to read reminder counts across your Mail accounts. Allow access if macOS asks.")
+            } else {
+                Text("InboxRelay checks local reminder metadata every ten minutes while running.")
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 Button(state.folder == nil ? "Choose MailData…" : "Change folder…") { state.chooseFolder() }
+                if state.folder != nil {
+                    Button("Check now") { state.readReminders() }
+                }
                 if state.reading { ProgressView().controlSize(.small) }
                 if state.canStopReading {
                     Spacer()
@@ -480,9 +704,24 @@ private struct RelayHome: View {
                     .disabled(state.reading)
             }
             #endif
-            if let message = state.reminderStatus { Text(message).foregroundStyle(.orange) }
+            if let message = state.reminderStatus { warning(message) }
             #else
-            Text("Enable sharing on one Mac using the same iCloud account. The timestamp shows when that Mac last read Mail.")
+            if let stamp = state.snapshot.reminderDate {
+                TimelineView(.everyMinute) { tick in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Last Mac reading \(stamp.formatted(date: .abbreviated, time: .shortened))")
+                            .foregroundStyle(.secondary)
+                        if tick.date.timeIntervalSince(stamp) >= 3600 {
+                            warning("Open InboxRelay on your Mac and check MailData access and iCloud sharing.")
+                        } else if state.snapshot.reminderPartial {
+                            warning("Some reminders couldn’t be verified. Compare the count with Mail on your Mac.")
+                        }
+                    }
+                }
+            } else {
+                Text("Optional. On one Mac using this iCloud account, choose MailData in InboxRelay and turn on Share count.")
+                    .foregroundStyle(.secondary)
+            }
             #endif
         }
         .font(.subheadline)

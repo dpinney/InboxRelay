@@ -3,6 +3,7 @@ import AppKit
 import ArchiveEngine
 import ArchiveFastmail
 import ArchiveLedger
+import Combine
 import Contacts
 import Foundation
 import RelaySources
@@ -47,6 +48,8 @@ final class ArchiveController: ObservableObject {
         // Older writers have no preference. A different destination must opt in again.
         var contactNames: Bool?
         var shareStatus: Bool?
+        // Absent until the first explicit Start in this version.
+        var approval: UUID?
     }
 
     private static let key = "archive.writer"
@@ -70,6 +73,17 @@ final class ArchiveController: ObservableObject {
         URL.applicationSupportDirectory.appending(path: "InboxRelay/Archive", directoryHint: .isDirectory)
     }
 
+    private static func stop(for writer: Writer) -> ArchiveStop {
+        #if INBOXRELAY_TESTFLIGHT
+        let edition = "testflight"
+        #elseif INBOXRELAY_STANDALONE
+        let edition = "standalone"
+        #else
+        let edition = "development"
+        #endif
+        return ArchiveStop(root: root, edition: edition, account: writer.account, approval: writer.approval)
+    }
+
     @Published private var writer: Writer?
     @Published private(set) var contactAccess = CNContactStore.authorizationStatus(for: .contacts)
     @Published private(set) var requestingContacts = false
@@ -79,33 +93,80 @@ final class ArchiveController: ObservableObject {
     @Published private(set) var preview: ArchiveReport?
     @Published private(set) var since: Date?
     @Published private(set) var lastRun: Date?
+    @Published private(set) var scannedFrom: Date?
+    @Published private(set) var verification: ArchiveVerification?
+    @Published private(set) var schedule = ArchiveScanPolicy()
+    @Published private(set) var verifying = false
     @Published private(set) var note: String?
     @Published private(set) var busy = false
     @Published private(set) var login = SMAppService.mainApp.status == .enabled
+    @Published private(set) var settingsUnavailable = false
+    @Published private(set) var replacing = false
+    @Published private var pauseFailure: ArchiveStop.Failure?
     private var work: Task<Void, Never>?
     private var timer: Timer?
-    private var lastSuccessfulPass: Date?
-    private var lastFullPass: Date?
+    private var wakeObserver: AnyCancellable?
+    private var checkAfterWake = false
 
     var username: String? { writer?.username }
     var enabled: Bool { writer?.enabled == true }
-    var ready: Bool { preview?.complete == true && writer != nil && !busy && !enabled }
+    var ready: Bool {
+        preview?.complete == true && writer != nil && !busy && !enabled && !replacing && !settingsUnavailable
+    }
+    // Separate from transient notes so another check cannot hide a failed pause.
+    var safetyNotice: String? {
+        if settingsUnavailable {
+            return "Can’t read the saved archive settings. Unlock Keychain and retry. A previously approved archive may resume."
+        }
+        switch pauseFailure {
+        case .localOnly:
+            return "Automatic startup is blocked on this Mac. Save the pause to Keychain or preview and approve a restart."
+        case .sessionOnly:
+            return "Pause couldn’t be saved. Archiving may resume at launch. Save the pause, disconnect or revoke the token before quitting."
+        case nil: return nil
+        }
+    }
     var menuSummary: String {
+        if verifying { return "Verifying recent copies…" }
         if busy { return "Checking archive…" }
-        if note != nil || report?.complete == false || report?.review.isEmpty == false { return "Archive needs attention" }
+        if verification?.missing.isEmpty == false || report?.needsAttention == true ||
+            !schedule.skippedOnFullPass.isEmpty { return "Archive needs attention" }
+        if report?.sources.values.contains(where: { $0.limited }) == true { return "Catching up…" }
+        if note != nil || report == nil { return "Archive needs attention" }
         return "Archived · \(report?.totals?.archived ?? 0) copies"
     }
 
     init() {
+        restore()
+        timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.run() }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.enabled else { return }
+                    self.schedule.didWake(at: Date())
+                    if self.busy { self.checkAfterWake = true }
+                    else { self.run() }
+                }
+            }
+        run()
+    }
+
+    private func restore() {
         do {
             writer = try SharedVault.read(Writer.self, Self.key)
-            if let plan = writer?.plan { inputs = plan.inputs; since = plan.since }
+            settingsUnavailable = false
+            guard let saved = writer else { return }
+            if let plan = saved.plan { inputs = plan.inputs; since = plan.since }
+            let stop = Self.stop(for: saved)
+            var blocked = saved.plan == nil || inputs.isEmpty || stop.blocksLaunch
             #if INBOXRELAY_TESTFLIGHT
             for (kind, file) in inputs {
                 guard let data = UserDefaults.standard.data(forKey: kind.bookmarkKey),
                       let grant = try? ReadOnlyFolder(bookmark: data),
                       grant.url.appendingPathComponent(kind.filename).path == file.path else {
-                    writer?.enabled = false
+                    blocked = true
                     note = "Choose the history folders again to renew access, then preview and restart."
                     continue
                 }
@@ -113,11 +174,22 @@ final class ArchiveController: ObservableObject {
                 UserDefaults.standard.set(grant.bookmark, forKey: kind.bookmarkKey)
             }
             #endif
-        } catch { note = "Unable to read archive settings. Unlock Keychain and relaunch." }
-        timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.run() }
+            if saved.enabled && blocked {
+                writer?.enabled = false
+                pauseFailure = stop.place() ? .localOnly : .sessionOnly
+                publish(.needsAttention)
+            }
+        } catch { settingsUnavailable = true }
+    }
+
+    func retrySettings() {
+        guard !busy, !enabled else { return }
+        if settingsUnavailable {
+            restore()
+            run()
+        } else if pauseFailure != nil, let writer {
+            savePause(writer)
         }
-        run()
     }
 
     func setLogin(_ enable: Bool) {
@@ -136,7 +208,8 @@ final class ArchiveController: ObservableObject {
     }
 
     func setContactNames(_ enable: Bool) {
-        guard let account = writer?.account, !requestingContacts else { return }
+        guard let account = writer?.account, !requestingContacts, !replacing else { return }
+        let approval = writer?.approval
         requestingContacts = true
         Task {
             defer { requestingContacts = false }
@@ -145,7 +218,7 @@ final class ArchiveController: ObservableObject {
                 _ = try? await CNContactStore().requestAccess(for: .contacts)
                 refreshContactAccess()
             }
-            guard var next = writer, next.account == account,
+            guard var next = writer, next.account == account, next.approval == approval, !replacing,
                   !enable || contactAccess == .authorized else { return }
             next.contactNames = enable
             do {
@@ -209,14 +282,16 @@ final class ArchiveController: ObservableObject {
 
     func change(_ kind: ArchiveKind, _ file: URL?) {
         guard !enabled, !busy else { return }
+        let prior = inputs
         inputs[kind] = file
         #if INBOXRELAY_TESTFLIGHT
         if file == nil { folders[kind] = nil }
         #endif
-        // A newly added source never inherits a historical start time.
-        since = writer?.plan?.inputs == inputs ? writer?.plan?.since : nil
+        let retained = ArchivePlan.retainedStart(since, from: prior, to: inputs)
+        note = (since != nil && retained == nil && !inputs.isEmpty)
+            ? "A source changed. Select a date again to include history or catch up while paused." : nil
+        since = retained
         preview = nil
-        note = nil
     }
 
     func changeStart(_ time: Date?) {
@@ -226,23 +301,47 @@ final class ArchiveController: ObservableObject {
         note = nil
     }
 
-    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+    private func perform(clearNote: Bool = true, _ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
-        note = nil
+        if clearNote { note = nil }
         work = Task {
-            defer { busy = false; work = nil }
+            defer {
+                busy = false
+                work = nil
+                if checkAfterWake { checkAfterWake = false; run() }
+            }
             do { try await operation() }
             catch is CancellationError {}
-            catch let error as FastmailArchive.Failure { if !Task.isCancelled { note = error.localizedDescription } }
+            catch where Task.isCancelled {}
+            catch let error as FastmailArchive.Failure { note = error.localizedDescription }
             catch ArchiveWorker.Failure.wrongAccount { note = "Fastmail account changed. Pause and reconnect." }
+            catch ArchiveWorker.Failure.missingReview { note = "This attempt changed. Use Check now and review any remaining copies again." }
+            catch ArchiveLedger.Failure.corruptRecord {
+                note = "The local archive ledger is damaged. Pause archiving and keep the ledger for recovery. Deleting it can create duplicate copies."
+            }
             catch let error as MailFailure { note = error.localizedDescription }
-            catch { if !Task.isCancelled { note = "Check the archive folder and make sure only one Mac copy is running." } }
+            catch { note = "Check the archive folder and make sure only one Mac copy is running." }
         }
     }
 
+    private func resetHistory() {
+        report = nil
+        verification = nil
+        lastRun = nil
+        scannedFrom = nil
+        schedule = ArchiveScanPolicy()
+    }
+
+    func replaceToken(_ active: Bool) {
+        guard !busy, !enabled, writer != nil else { return }
+        replacing = active
+        preview = nil
+        note = nil
+    }
+
     func connect(_ token: String) {
-        guard !enabled else { return }
+        guard !enabled, !settingsUnavailable, writer == nil || replacing else { return }
         perform { [self] in
             let destination = try await FastmailArchive.connect(token: token)
             try Task.checkCancellation()
@@ -250,13 +349,21 @@ final class ArchiveController: ObservableObject {
             let next = Writer(token: token, account: destination.accountID, username: destination.username,
                               plan: sameAccount ? writer?.plan : nil, enabled: false,
                               contactNames: sameAccount ? writer?.contactNames : nil,
-                              shareStatus: sameAccount ? writer?.shareStatus : nil)
+                              shareStatus: sameAccount ? writer?.shareStatus : nil,
+                              approval: sameAccount ? writer?.approval : nil)
             try SharedVault.write(next, Self.key)
             #if !INBOXRELAY_STANDALONE
             if sharingStatus && !sameAccount { RelayBridge.shareCheckIn(nil) }
             #endif
-            if writer != nil && !sameAccount { since = nil; preview = nil; report = nil; lastRun = nil }
+            if let previous = writer, !sameAccount {
+                Self.stop(for: previous).retire()
+                since = nil
+                preview = nil
+                resetHistory()
+            }
             writer = next
+            replacing = false
+            pauseFailure = nil
         }
     }
 
@@ -264,6 +371,7 @@ final class ArchiveController: ObservableObject {
         guard !busy, !enabled else { return }
         do {
             try SharedVault.remove(Self.key)
+            if let writer { Self.stop(for: writer).retire() }
             #if !INBOXRELAY_STANDALONE
             if sharingStatus { RelayBridge.shareCheckIn(nil) }
             #endif
@@ -272,17 +380,18 @@ final class ArchiveController: ObservableObject {
             for kind in ArchiveKind.allCases { UserDefaults.standard.removeObject(forKey: kind.bookmarkKey) }
             #endif
             writer = nil
+            replacing = false
+            pauseFailure = nil
             inputs = [:]
             since = nil
             preview = nil
-            report = nil
-            lastRun = nil
+            resetHistory()
             note = nil
         } catch { note = "Could not remove the archive credential. Check Keychain." }
     }
 
     func check() {
-        guard !enabled, !busy, !inputs.isEmpty else { return }
+        guard !enabled, !busy, !settingsUnavailable, !replacing, !inputs.isEmpty else { return }
         preview = nil
         let plan = ArchivePlan(inputs: inputs, since: since ?? Date().addingTimeInterval(-86_400))
         perform { [self] in
@@ -294,9 +403,11 @@ final class ArchiveController: ObservableObject {
 
     func start() {
         guard ready, var next = writer else { return }
+        let oldStop = Self.stop(for: next)
         let plan = ArchivePlan(inputs: inputs, since: since ?? Date())
         next.plan = plan
         next.enabled = true
+        next.approval = UUID()
         do {
             try SharedVault.write(next, Self.key)
             #if INBOXRELAY_TESTFLIGHT
@@ -305,10 +416,11 @@ final class ArchiveController: ObservableObject {
             }
             #endif
             writer = next
+            oldStop.retire()
+            pauseFailure = nil
             since = plan.since
             preview = nil
-            lastSuccessfulPass = nil
-            lastFullPass = nil
+            resetHistory()
             run()
         } catch { note = "Could not save these archive settings to Keychain." }
     }
@@ -316,37 +428,35 @@ final class ArchiveController: ObservableObject {
     func pause() {
         guard var next = writer, next.enabled else { return }
         work?.cancel()
+        checkAfterWake = false
         next.enabled = false
         writer = next
         preview = nil
-        do {
-            try SharedVault.write(next, Self.key)
-            note = "Paused. A copy already in flight can still finish."
-            publish(.paused)
-        } catch {
-            note = "Paused for this session only. Revoke the token or disconnect before quitting."
-            publish(.needsAttention)
+        savePause(next)
+    }
+
+    private func savePause(_ disabled: Writer) {
+        guard !disabled.enabled else { return }
+        pauseFailure = Self.stop(for: disabled).pause {
+            try SharedVault.write(disabled, Self.key)
         }
+        note = "Paused. A copy already in flight can still finish."
+        publish(pauseFailure == nil ? .paused : .needsAttention)
     }
 
     func run(manual: Bool = false) {
-        guard !busy, let writer, writer.enabled, let plan = writer.plan else { return }
+        guard !busy, !settingsUnavailable, pauseFailure == nil, let writer, writer.enabled, let plan = writer.plan else { return }
         let began = Date()
-        var from = plan.since
-        // Use an overlapping window during normal polling. A fresh launch,
-        // manual check, outstanding queue or daily sweep rechecks all history
-        // since the approved cutover. An outage never advances the watermark.
-        if !manual, let last = lastSuccessfulPass, let full = lastFullPass,
-           began >= last, began.timeIntervalSince(full) < 86_400, report?.totals?.queued == 0 {
-            from = max(from, last.addingTimeInterval(-86_400))
-        }
-        let selected = ArchivePlan(inputs: plan.inputs, since: from)
+        let selected = schedule.begin(plan, at: began, manual: manual)
         perform { [self] in
             // A failure before the first database read must supersede a
             // previous good check. Never overwrite a pause after cancellation.
             var check: RelayCheckIn.State = .needsAttention
             defer {
-                if enabled && !Task.isCancelled { publish(check) }
+                if enabled && !Task.isCancelled {
+                    let warning = verification?.missing.isEmpty == false || !schedule.skippedOnFullPass.isEmpty
+                    publish(warning ? .needsAttention : check)
+                }
             }
             let destination = try await FastmailArchive.connect(token: writer.token,
                                                                 includeContactNames: writer.contactNames == true)
@@ -356,10 +466,8 @@ final class ArchiveController: ObservableObject {
             try Task.checkCancellation()
             report = result
             lastRun = Date()
-            if result.complete {
-                lastSuccessfulPass = began
-                if from == plan.since { lastFullPass = began }
-            }
+            scannedFrom = selected.since
+            schedule.finish(result, began: began, full: selected.since == plan.since)
             if result.destinationFailed {
                 note = "Fastmail didn’t confirm this batch. Check the write token and connection. The next check retries safe items."
             } else if result.sources.values.contains(where: { $0.unavailable }) {
@@ -367,11 +475,11 @@ final class ArchiveController: ObservableObject {
             } else if !result.review.isEmpty {
                 note = "Review unconfirmed copies. A failed or interrupted import needs verification before retrying."
             } else if result.sources.values.contains(where: { $0.limited }) {
-                check = .catchingUp
+                check = result.needsAttention ? .needsAttention : .catchingUp
                 note = "Catching up. The next batch runs automatically."
             } else if let queued = result.totals?.queued, queued > 0 {
                 note = "\(queued) still queued. Check source availability and the selected date range."
-            } else if result.sources.values.contains(where: { $0.skipped > 0 }) {
+            } else if result.sources.values.contains(where: { $0.skipped > 0 }) || !schedule.skippedOnFullPass.isEmpty {
                 note = "Some records could not be read. Check the selected sources."
             } else if result.complete {
                 check = .checked
@@ -379,11 +487,37 @@ final class ArchiveController: ObservableObject {
         }
     }
 
-    func retry(_ event: ArchiveEvent) {
-        guard let writer, writer.enabled, !busy, report?.review.contains(event) == true else { return }
+    func verifyRecent() {
+        guard !busy, let writer, writer.enabled, let plan = writer.plan else { return }
+        verifying = true
+        perform(clearNote: false) { [self] in
+            defer { verifying = false }
+            try Task.checkCancellation()
+            let destination = try await FastmailArchive.connect(token: writer.token)
+            try Task.checkCancellation()
+            let result = try await ArchiveVerification.verify(plan, root: Self.root,
+                                                              expectedAccount: writer.account,
+                                                              destination: destination)
+            try Task.checkCancellation()
+            verification = result
+            // A successful sample is not a successful archive pass. Never
+            // advance the normal scan timestamp or clear a scan failure here.
+            if !result.missing.isEmpty { publish(.needsAttention) }
+        }
+    }
+
+    func dismissVerification() {
+        guard !busy else { return }
+        verification = nil
+    }
+
+    func retry(_ attempt: ArchiveLedger.Attempt) {
+        guard let writer, writer.enabled, !busy, report?.review.contains(attempt) == true else { return }
         perform { [self] in
-            try await ArchiveWorker.retryAfterReview(event, root: Self.root, account: writer.account)
-            lastSuccessfulPass = nil
+            try Task.checkCancellation()
+            try await ArchiveWorker.retryAfterReview(attempt, root: Self.root, account: writer.account)
+            try Task.checkCancellation()
+            schedule = ArchiveScanPolicy()
             note = "Queued for the next check. The original must still be available."
         }
     }

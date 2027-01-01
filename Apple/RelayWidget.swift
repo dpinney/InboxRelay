@@ -1,67 +1,102 @@
+import AppIntents
 import Foundation
 import SwiftUI
 import WidgetKit
 
+struct ConfigureMailWidget: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource { "InboxRelay" }
+    static var description: IntentDescription {
+        IntentDescription("Choose the main count. For Flagged, also enable flagged counts in InboxRelay on this device.")
+    }
+
+    @Parameter(title: "Featured count", default: MailCounter.inbox)
+    var featured: MailCounter
+}
+
 private struct RelayEntry: TimelineEntry {
     let date: Date
     let snapshot: MailSnapshot
+    let featured: MailCounter
     var example = false
+    var refreshFailed = false
 
-    static func sample() -> Self {
+    static func sample(_ featured: MailCounter = .inbox) -> Self {
         let now = Date()
-        let mail = Counts(inbox: 24, drafts: 4, unread: 9, asOf: now)
+        let mail = Counts(inbox: 24, drafts: 4, unread: 9, asOf: now,
+                          flagged: featured == .flagged ? 6 : nil)
         let reminder = ReminderSummary(count: 3, asOf: now.addingTimeInterval(-120), partial: false)
         return Self(date: now, snapshot: MailSnapshot(mail: mail, reminder: reminder, now: now),
-                    example: true)
+                    featured: featured, example: true)
     }
 }
 
-private struct RelayProvider: TimelineProvider {
+private struct RelayProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> RelayEntry { .sample() }
 
-    func getSnapshot(in context: Context, completion: @escaping @Sendable (RelayEntry) -> Void) {
-        if context.isPreview { completion(.sample()); return }
-        completion(RelayEntry(date: Date(), snapshot: RelayBridge.snapshot()))
+    func snapshot(for configuration: ConfigureMailWidget, in context: Context) async -> RelayEntry {
+        if context.isPreview { return .sample(configuration.featured) }
+        return RelayEntry(date: Date(), snapshot: RelayBridge.snapshot(), featured: configuration.featured)
     }
 
-    func getTimeline(in context: Context,
-                     completion: @escaping @Sendable (Timeline<RelayEntry>) -> Void) {
-        if context.isPreview { completion(Timeline(entries: [.sample()], policy: .never)); return }
-        Task {
-            // The app reloads the timeline immediately after saving a reading.
-            // Avoid a second Fastmail request when the data just arrived.
-            let prior = RelayBridge.snapshot()
-            let recent = prior.mailDate.map { Date().timeIntervalSince($0) < 45 } ?? false
-            let snapshot: MailSnapshot
-            if recent {
-                snapshot = prior
-            } else {
-                snapshot = (try? await RelayBridge.refresh()) ?? RelayBridge.snapshot()
-            }
-            let now = Date()
-            // Schedule the stale badges even if WidgetKit postpones our next fetch.
-            var dates: Set<Date> = [now]
-            for date in [snapshot.mailDate, snapshot.reminderDate].compactMap({ $0 }) {
-                let staleAt = date.addingTimeInterval(3600)
-                if staleAt > now { dates.insert(staleAt) }
-            }
-            let entries = dates.sorted().map { RelayEntry(date: $0, snapshot: snapshot) }
-            completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(900))))
+    func timeline(for configuration: ConfigureMailWidget, in context: Context) async -> Timeline<RelayEntry> {
+        let featured = configuration.featured
+        if context.isPreview {
+            return Timeline(entries: [.sample(featured)], policy: .never)
         }
+
+        let onlyReminders = context.family == .systemSmall && featured == .reminders
+        var inspection = RelayBridge.inspect()
+        var failed = false
+        if !onlyReminders, let revision = inspection.revision {
+            let outcome = await MailWidgetRequests.shared.refresh(
+                manual: false, revision: revision, cachedDate: inspection.snapshot.mailDate)
+            inspection = RelayBridge.inspect()
+            failed = outcome.showsFailure(revision: inspection.revision, mailDate: inspection.snapshot.mailDate)
+        }
+        let reading = inspection.snapshot
+        let now = Date()
+        // Preserve the last good timestamps. Even if WidgetKit delays a new
+        // fetch, the labels can switch to stale at the one-hour boundary.
+        var dates: Set<Date> = [now]
+        for date in [reading.mailDate, reading.reminderDate].compactMap({ $0 }) {
+            let staleAt = date.addingTimeInterval(3600)
+            if staleAt > now { dates.insert(staleAt) }
+        }
+        let entries = dates.sorted().map {
+            RelayEntry(date: $0, snapshot: reading, featured: featured, refreshFailed: failed)
+        }
+        return Timeline(entries: entries, policy: .after(now.addingTimeInterval(900)))
+    }
+}
+
+private struct RelayWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: RelayEntry
+
+    private var size: MailCard.Size {
+        switch family {
+        case .systemSmall: return .compact
+        case .systemLarge: return .expanded
+        default: return .regular
+        }
+    }
+
+    var body: some View {
+        MailCard(snapshot: entry.snapshot, now: entry.date, size: size, featured: entry.featured,
+                 presentation: entry.example ? .gallery : .widget, refreshFailed: entry.refreshFailed)
+            .widgetURL(size == .compact && !entry.example ? entry.featured.route?.widgetURL : nil)
     }
 }
 
 @main
 struct RelayWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: RelayBridge.kind, provider: RelayProvider()) { entry in
-            MailCard(snapshot: entry.snapshot, now: entry.date,
-                     widgetLinks: !entry.example)
-                .containerBackground(for: .widget) { Color.clear }
+        AppIntentConfiguration(kind: RelayBridge.kind, intent: ConfigureMailWidget.self, provider: RelayProvider()) { entry in
+            RelayWidgetView(entry: entry)
         }
         .configurationDisplayName("InboxRelay")
-        .description("Fastmail Drafts and Inbox, plus Remind Me from Apple Mail on your Mac.")
-        .supportedFamilies([.systemMedium])
+        .description("Choose a featured count and refresh Fastmail from your widget.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }
 }

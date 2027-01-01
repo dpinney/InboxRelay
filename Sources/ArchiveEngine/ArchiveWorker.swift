@@ -18,6 +18,10 @@ public struct SourceReport: Equatable, Sendable {
     public internal(set) var skipped = 0
     public internal(set) var unavailable = false
     public internal(set) var limited = false
+    public internal(set) var interrupted = false
+    public internal(set) var newest: Date?
+    public internal(set) var imported = 0
+    public internal(set) var matched = 0
     public var total: Int { incoming + outgoing }
 }
 
@@ -27,10 +31,19 @@ public struct ArchiveReport: Sendable {
     public internal(set) var matched = 0
     public internal(set) var destinationFailed = false
     public internal(set) var totals: ArchiveLedger.Totals?
-    public internal(set) var review: [ArchiveEvent] = []
+    public internal(set) var pendingBySource: [ArchiveKind: ArchiveLedger.Pending] = [:]
+    /// Keep the ticket the user reviewed. Consecutive attempts have the
+    /// same Message-ID but require separate confirmations.
+    public internal(set) var review: [ArchiveLedger.Attempt] = []
+    /// Exhausting the local pages doesn't imply every row was readable or
+    /// every delivery succeeded. Report those two conditions separately.
     public var complete: Bool {
         !destinationFailed && !sources.isEmpty &&
         !sources.values.contains { $0.unavailable || $0.limited }
+    }
+    public var needsAttention: Bool {
+        destinationFailed || !review.isEmpty || sources.values.contains { $0.unavailable || $0.skipped > 0 }
+            || ((totals?.queued ?? 0) > 0 && !sources.values.contains { $0.limited })
     }
 }
 
@@ -61,13 +74,19 @@ public struct ArchiveWorker: Sendable {
 
     /// Retry an ambiguous import only when the user has checked that exact
     /// Message-ID in Fastmail. Even then the next pass performs a fresh lookup.
-    public static func retryAfterReview(_ event: ArchiveEvent, root: URL, account: String) async throws {
+    public static func retryAfterReview(_ attempt: ArchiveLedger.Attempt, root: URL, account: String) async throws {
+        try Task.checkCancellation()
         let ledger = try ArchiveLedger(directory: directory(root: root, account: account))
         do {
-            let attempts = try await ledger.awaitingReconciliation()
-            guard let claim = attempts.first(where: { $0.event == event }) else { throw Failure.missingReview }
-            try await ledger.reconcile(claim, .confirmedAbsent)
+            // The ledger checks the held stage and this exact ticket in a
+            // single update. Looking up a new ticket by event would let a
+            // stale confirmation release a later, unreviewed submission.
+            try Task.checkCancellation()
+            try await ledger.reconcile(attempt, .confirmedAbsent)
             await ledger.close()
+        } catch ArchiveLedger.Failure.staleAttempt {
+            await ledger.close()
+            throw Failure.missingReview
         } catch {
             await ledger.close()
             throw error
@@ -94,6 +113,7 @@ public struct ArchiveWorker: Sendable {
               plan.inputs.values.allSatisfy({ $0.isFileURL && ["", "localhost"].contains($0.host ?? "") })
         else { throw Failure.invalidPlan }
         var report = ArchiveReport()
+        var reconciled: [ArchiveEvent.Source: Int] = [:]
         // Resolve interrupted imports even if the source has since disappeared.
         if let ledger, let destination {
             for attempt in try await ledger.awaitingReconciliation() {
@@ -104,6 +124,7 @@ public struct ArchiveWorker: Sendable {
                 if found {
                     try await ledger.reconcile(attempt, .found)
                     report.matched += 1
+                    reconciled[attempt.event.source, default: 0] += 1
                 }
             }
         }
@@ -111,6 +132,7 @@ public struct ArchiveWorker: Sendable {
         for kind in ArchiveKind.allCases {
             guard let file = plan.inputs[kind], !report.destinationFailed else { continue }
             var stats = SourceReport()
+            stats.matched = reconciled[kind.source, default: 0]
             var cursor: Int64 = 0
             var deliveries = 0
             pages: while true {
@@ -128,7 +150,17 @@ public struct ArchiveWorker: Sendable {
                     break
                 }
                 stats.skipped += page.skipped
-                for record in page.records {
+                // Most rows on a full rescan already have confirmed copies.
+                // Use one actor hop per page, and derive conversation IDs only
+                // for actual deliveries. Preserve serial claims within a page.
+                let events = destination.map { target in
+                    page.records.map { ArchiveItem.event(accountID: target.accountID, record: $0) }
+                }
+                var confirmed = Set<ArchiveEvent>()
+                if let ledger, let events, events.count >= 8 {
+                    confirmed = try await ledger.confirmed(in: events)
+                }
+                for (offset, record) in page.records.enumerated() {
                     try Task.checkCancellation()
                     guard record.kind == kind, !record.sourceID.isEmpty,
                           record.date.timeIntervalSinceReferenceDate.isFinite, record.date >= plan.since,
@@ -137,31 +169,35 @@ public struct ArchiveWorker: Sendable {
                         continue
                     }
                     if record.outgoing { stats.outgoing += 1 } else { stats.incoming += 1 }
+                    stats.newest = max(stats.newest ?? record.date, record.date)
                     if record.incomplete { stats.incomplete += 1 }
-                    guard let destination, let ledger else { continue }
-                    let item = ArchiveItem(accountID: destination.accountID, record: record)
-                    guard try await ledger.prepare(item.event) else { continue }
+                    guard let destination, let ledger, let event = events?[offset] else { continue }
+                    guard !confirmed.contains(event), try await ledger.prepare(event) else { continue }
                     if deliveries >= batchSize {
                         stats.limited = true
                         break pages
                     }
                     deliveries += 1
                     let present: Bool
-                    do { present = try await destination.contains(item.event) }
+                    do { present = try await destination.contains(event) }
                     catch { report.destinationFailed = true; break pages }
                     // Delay the "writing" marker until the read-only preflight
                     // succeeds. Dying during a search cannot create an email.
                     try Task.checkCancellation()
-                    let claim = try await ledger.claim(item.event)
+                    let claim = try await ledger.claim(event)
                     if present {
                         try await ledger.finish(claim, .confirmed)
                         report.matched += 1
+                        stats.matched += 1
                         continue
                     }
+                    let item = ArchiveItem(accountID: destination.accountID, event: event, record: record)
                     let outcome = await destination.store(item)
                     try await ledger.finish(claim, outcome)
                     switch outcome {
-                    case .confirmed: report.imported += 1
+                    case .confirmed:
+                        report.imported += 1
+                        stats.imported += 1
                     case .requiresReview: continue
                     case .ambiguous, .failedBeforeWrite:
                         report.destinationFailed = true
@@ -171,12 +207,18 @@ public struct ArchiveWorker: Sendable {
                 guard let next = page.next else { break }
                 cursor = next
             }
+            stats.interrupted = report.destinationFailed
             report.sources[kind] = stats
         }
         try Task.checkCancellation()
         if let ledger {
-            report.totals = try await ledger.totals()
-            report.review = try await ledger.awaitingReconciliation().map(\.event)
+            let totals = try await ledger.totals()
+            report.totals = totals
+            if totals.queued > 0 || totals.uncertain > 0 {
+                let pending = try await ledger.pendingBySource()
+                for kind in ArchiveKind.allCases { report.pendingBySource[kind] = pending[kind.source] }
+            }
+            report.review = try await ledger.awaitingReconciliation()
         }
         return report
     }

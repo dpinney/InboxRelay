@@ -2,9 +2,9 @@
 
 [![Swift tests and Apple builds](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml/badge.svg)](https://github.com/dpinney/InboxRelay/actions/workflows/swift.yml)
 
-InboxRelay is a native SwiftUI app and medium WidgetKit widget for iPhone and Mac. From left to right, it shows Drafts, Inbox and Apple Mail’s Remind Me, with a separate unread badge. The Mac can supply the reminder count to the phone through iCloud. It can also archive synced texts, call history and available voicemail transcripts to Fastmail.
+InboxRelay shows Fastmail counts and Apple Mail’s Remind Me on iPhone and Mac. Pick a small, medium or large widget. The medium widget starts with Drafts, Inbox and Remind Me, plus an unread badge. The Mac can share its reminder count through iCloud and archive synced texts, calls and available voicemail transcripts to Fastmail.
 
-![InboxRelay in light and dark mode with example counts](Docs/MailCard.png)
+![Small, medium and large InboxRelay widgets in light and dark mode](Docs/MailWidgets.png)
 
 *Sample counts rendered by SwiftUI on macOS.*
 
@@ -31,6 +31,7 @@ For your own installable builds, [set up GitHub signing](Docs/Signing.md). The s
 | --- | --- | --- |
 | Drafts and Inbox | Fastmail JMAP on each device | Message counts for the primary account. No sender, subject or body is requested. |
 | Unread | Drafts and Inbox | Counts each unread message once, excluding messages with the seen or draft flag. A reminder can refer to the same message, so the three large counts should never be summed. |
+| Flagged (optional) | Fastmail on each device | Distinct messages with the flagged keyword across the primary account. This can include mail outside Inbox. |
 | Remind Me | Apple Mail’s local index on one Mac | Includes all locally indexed accounts. No access to the iPhone Mail store is needed. The phone sees a count, timestamp and completeness flag when sharing is enabled. |
 
 Opening the app checks Fastmail when the last sample is at least a minute old. While the Mail screen stays active, the app refreshes after 15 minutes even without a widget. Pull down on iPhone, press ⌘R on Mac or use Refresh to check now. If a request fails, the card keeps the last successful reading and its time.
@@ -62,11 +63,15 @@ For local Mac development after signing setup, `./script/build_and_run.sh --veri
 1. On each device, enter a [Fastmail API token](https://app.fastmail.com/settings/security) with JMAP, read-only access and Email selected. Prefer separate tokens. The app verifies the token before saving it in the local Keychain shared with its widget. A read-only Email credential can read mail, so keep it private. The widget connection only requests totals. Use a separate write token for the optional Mac archive.
 2. On the Mac, open **Choose MailData** and select the MailData folder in the active version of the Apple Mail library, typically `~/Library/Mail/V…/MailData`. In the file picker use Shift-Command-G to go to `~/Library/Mail`. Allow access only to the needed data where macOS offers that choice. Compare the count with Mail’s own Remind Me view before relying on it.
 3. To share that reading, turn on **Share count, time and completeness through iCloud** on one Mac. The Mac app reads every ten minutes while running. It remains in the menu bar when its window closes. If the Mac sleeps, the phone can still update Fastmail independently. iCloud delivery is asynchronous.
-4. Open the widget gallery on each device, search for **InboxRelay** and add the medium widget. Use the refresh button in the app for a manual check.
+4. Search for **InboxRelay** in the widget gallery. Add the size you want and use **Edit Widget → Featured count** to choose the main number. The small widget shows one count. On medium, the selection goes in the center. Large shows the other counts below your selection. Use **Check for widgets** in the app to confirm installation.
+5. For flags, turn on **Count flagged messages** in InboxRelay first. This adds a count-only query to the same Fastmail request. Each device has its own switch. It starts off, including after replacing a token. A missing flag result leaves the other counts available.
+6. The widget’s refresh arrow checks Fastmail. The Mac supplies Remind Me on its own schedule. A small Remind Me widget has no refresh button.
+
+**Connection trouble.** Use **Check connection**. If Keychain is locked, unlock the device and check again. To change credentials, go to **Manage connection → Replace token**. A failed test keeps the working credential. The separate Mac archive uses its own settings.
 
 ### Opening Apple Mail
 
-Tap Drafts, Inbox or the unread badge in the widget or app. **Remind Me is display-only.** Its count still refreshes and syncs. Open that view directly in Mail. The unread badge opens Mail’s Unread view when available. The displayed number counts only Drafts and Inbox. Apple Mail’s combined views can include other accounts and folders.
+Tap Drafts, Inbox or the unread badge in the widget or app. **Remind Me and Flagged are display-only.** Remind Me still refreshes and syncs. Open that view directly in Mail. The unread badge opens Mail’s Unread view when available. The displayed number counts only Drafts and Inbox. Apple Mail’s combined views can include other accounts and folders.
 
 **Mac.** Use **Mailbox taps → Mail automation**. Allow InboxRelay to control Apple Mail when prompted. Drafts and Inbox use Mail’s built-in mailbox selection. If Mail doesn’t expose Unread to automation, use the sidebar or an individual shortcut.
 
@@ -84,7 +89,7 @@ If a folder is unavailable or opens the wrong account, edit **InboxRelay Mail** 
 
 ## Check the Mac archive from iPhone
 
-On the Mac with the connected archive, enable **Archive → Share archive status with iPhone**. This optional setting is off by default and independent of Remind Me sharing. The iPhone shows the result and time of the last check. After ten minutes with no update, it flags the delay. Sleep and iCloud delays can both cause this.
+On the Mac with the connected archive, enable **Archive → Share archive status with iPhone**. This optional setting is off by default and independent of Remind Me sharing. The iPhone shows the result and time of the last check. After ten minutes with no update, it flags the delay unless the last state was Paused. Sleep and iCloud delays can both cause this.
 
 Only the state and timestamp go to iCloud. The phone cannot start, pause or retry an import. Turning sharing off or disconnecting the archive requests removal of the status.
 
@@ -100,7 +105,7 @@ Only the state and timestamp go to iCloud. The phone cannot start, pause or retr
 
 InboxRelay imports both directions directly into Fastmail’s **Archive** and marks each copy **read** at creation. This also applies to any history you select. Existing copies retain their folders and read status. If Archive is unavailable, imports stop. It sends no texts or outgoing email. Reply in Messages. Media, call audio and voicemail audio stay on the device. Email copies can contain sensitive texts including login codes.
 
-The Mac reads selected stores every two minutes while running. A private ledger and deterministic Message-IDs suppress repeat imports and flag uncertain writes for review. Apple's local databases are undocumented. Coverage depends on macOS, sync and source retention.
+The Mac requests checks every two minutes while running and checks again after wake. **Verify recent copies** searches for up to five confirmed messages per selected source without writing anything to Fastmail. A private ledger and deterministic Message-IDs suppress repeat imports and flag uncertain writes for review. Apple's local databases are undocumented. Coverage depends on macOS, sync and source retention.
 
 ## Build checks
 

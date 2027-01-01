@@ -9,6 +9,32 @@ import RelaySources
 import XCTest
 
 final class PipelineTests: XCTestCase {
+    func testSpotCheckFindsMovedUnreadCopyAndLeavesDeletedMailAlone() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plan = try sources(root)
+        let server = MailStore()
+        let writer = try await server.connect()
+        let worker = ArchiveWorker { try HistoryReader.scan(kind: $0, database: $1, since: $2, after: $3, limit: $4) }
+        _ = try await worker.run(plan, root: root, expectedAccount: "account", destination: writer)
+        let copies = await server.copies
+        let moved = try XCTUnwrap(copies.first { $0.text.contains("Morning 🌞") })
+        let deleted = try XCTUnwrap(copies.first { $0.text.contains("Missed call") })
+        await server.moveToInboxAsUnread(moved)
+        await server.remove(deleted)
+        let before = await server.copies
+        let check = try await ArchiveVerification.verify(plan, root: root, expectedAccount: "account",
+                                                         destination: writer)
+        XCTAssertEqual(check.sources[.message]?.found, 2)
+        XCTAssertEqual(check.sources[.call]?.found, 1)
+        XCTAssertEqual(check.sources[.voicemail]?.found, 1)
+        XCTAssertEqual(check.missing.map(\.messageID), [deleted.messageID])
+        let replay = try await worker.run(plan, root: root, expectedAccount: "account", destination: writer)
+        XCTAssertEqual(replay.imported, 0)
+        let after = await server.copies
+        XCTAssertEqual(before, after)
+    }
+
     func testHistoryThroughImportedMailAndSecondScan() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -131,6 +157,10 @@ private actor MailStore {
     private(set) var copies = [Copy]()
 
     init(dropFirstReceipt: Bool = false) { self.dropFirstReceipt = dropFirstReceipt }
+
+    func remove(_ copy: Copy) {
+        copies.removeAll { $0 == copy }
+    }
 
     func moveToInboxAsUnread(_ copy: Copy) {
         guard let index = copies.firstIndex(of: copy) else { return XCTFail("Missing copy") }

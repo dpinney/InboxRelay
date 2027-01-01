@@ -20,6 +20,12 @@ jobs:
         run: swift test
       - name: Check signing gates, secret packaging and download validation
         run: python3 -B -m unittest discover -s Tools/Signing -p 'test_*.py'
+      - name: Verify updates from older caches and late widget responses offline
+        run: |
+          xcrun swiftc -parse-as-library -target arm64-apple-macosx14.0 -DINBOXRELAY_STANDALONE -DINBOXRELAY_VAULT_TESTS \
+            Sources/MailCore/MailSnapshot.swift Apple/Bridge.swift Tools/CheckBridge.swift \
+            -o "$RUNNER_TEMP/check-bridge"
+          "$RUNNER_TEMP/check-bridge"
       - name: Validate per-target signing settings and encrypted artifact round trip
         run: python3 Tools/Signing/personal.py test
       - name: Render the actual SwiftUI card with sample counts
@@ -31,7 +37,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MailCard
-          path: MailCard.png
+          path: |
+            MailCard.png
+            MailWidgets.png
           retention-days: 2
           if-no-files-found: error
 
@@ -47,6 +55,14 @@ jobs:
               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
             python3 Tools/package_build.py "$flavor"
           done
+      - name: Compile sandboxed Mac archive paths before signing
+        run: |
+          xcodebuild -quiet -project InboxRelay.xcodeproj -scheme InboxRelayMac \
+            -configuration Release -destination generic/platform=macOS \
+            -derivedDataPath "$RUNNER_TEMP/DerivedTestFlight" \
+            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) INBOXRELAY_TESTFLIGHT' \
+            RELAY_MAC_ENTITLEMENTS=Config/MacTestFlight.entitlements RELAY_MAC_SANDBOX=YES \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: Publish the unprovisioned Phone app
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

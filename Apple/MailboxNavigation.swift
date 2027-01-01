@@ -6,6 +6,25 @@ import AppKit
 import UIKit
 #endif
 
+extension MailboxMode {
+    static func current(_ saved: String) -> Self {
+        #if os(macOS)
+        return resolve(saved, forMac: true)
+        #else
+        return resolve(saved, forMac: false)
+        #endif
+    }
+
+    func setupHint(installed: Bool) -> String {
+        switch self {
+        case .bundled: return installed ? "Test or reinstall InboxRelay Mail." : "Set up InboxRelay Mail to open a folder from a count."
+        case .appleMail: return "Test opening a folder with Mail automation."
+        case .counts: return "Test your Mail Counts shortcut."
+        case .mobile, .individual: return "Test your individual mailbox shortcuts."
+        }
+    }
+}
+
 #if os(macOS)
 @MainActor
 private enum MacMailbox {
@@ -59,7 +78,7 @@ struct MailboxHost<Content: View>: View {
     @AppStorage("mailboxMode.v2") private var savedMode = ""
     @AppStorage("mailboxShortcutReady.v1") private var installed = false
     @State private var queue = MailboxQueue()
-    @State private var selected = MailboxRoute.drafts
+    @State private var selected = MailboxRoute.inbox
     @State private var problem: String?
     @State private var configuring = false
     @State private var exporting = false
@@ -69,14 +88,7 @@ struct MailboxHost<Content: View>: View {
         self.content = content
     }
 
-    private var mode: MailboxMode {
-        if let mode = MailboxMode(rawValue: savedMode) { return mode }
-        #if os(macOS)
-        return .appleMail
-        #else
-        return .bundled
-        #endif
-    }
+    private var mode: MailboxMode { .current(savedMode) }
 
     var body: some View {
         content(select, { problem = nil; configuring = true })
@@ -164,13 +176,16 @@ struct MailboxHost<Content: View>: View {
                 }
                 #if os(iOS)
                 if mode == .bundled {
-                    Section("One-time setup") {
-                        Text("Save the signed shortcut, open it in Files and tap Add Shortcut. Keep the name InboxRelay Mail.")
+                    Section(installed ? "Reinstall if needed" : "One-time setup") {
+                        Text("Save the signed shortcut below. Open it in Files, tap Add Shortcut and keep the name InboxRelay Mail.")
                         if let url = Bundle.main.url(forResource: MailboxMode.bundledName, withExtension: "shortcut") {
                             Button("Save InboxRelay Mail to Files") { exporting = true }
                                 .sheet(isPresented: $exporting) { SaveMailShortcut(url: url).ignoresSafeArea() }
+                        } else {
+                            Text("This build is missing the shortcut. Update InboxRelay or choose another method.")
+                                .foregroundStyle(.orange)
                         }
-                        Text("If you already added it, just test the mailbox below. Shortcuts may briefly appear before Mail.")
+                        Text("Already added it? Test the folder below. Shortcuts receives only the folder name.")
                     }
                 }
                 #else
@@ -199,6 +214,8 @@ struct MailboxHost<Content: View>: View {
                         queue.enqueue(selected)
                         configuring = false
                     }
+                    Text("Check the folder in Mail. Remind Me and Flagged are display-only.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
