@@ -1,0 +1,187 @@
+import ArchiveEngine
+import ArchiveLedger
+import Foundation
+import XCTest
+
+private actor RecoveryMailbox: ArchiveDestination {
+    nonisolated let accountID = "synthetic"
+    private(set) var searches: [ArchiveEvent] = []
+    private(set) var writes: [ArchiveEvent] = []
+    private var mail: Set<ArchiveEvent> = []
+    private var offline = false
+
+    func remove(_ event: ArchiveEvent) { mail.remove(event) }
+    func setOffline(_ flag: Bool) { offline = flag }
+    func resetSearches() { searches.removeAll() }
+
+    func contains(_ event: ArchiveEvent) throws -> Bool {
+        if offline { throw URLError(.notConnectedToInternet) }
+        searches.append(event)
+        return mail.contains(event)
+    }
+
+    func store(_ item: ArchiveItem) -> ArchiveLedger.Outcome {
+        writes.append(item.event)
+        mail.insert(item.event)
+        return .confirmed
+    }
+}
+
+final class ArchiveRecoveryTests: XCTestCase {
+    private let start = Date(timeIntervalSinceReferenceDate: 710_000_000)
+    private let store = URL(fileURLWithPath: "/synthetic/example.sqlite")
+    private var plan: ArchivePlan { ArchivePlan(inputs: [.message: store], since: start) }
+    private var now: Date { start.addingTimeInterval(20 * 86_400) }
+
+    private func temporary() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func row(_ offset: Int, kind: ArchiveKind = .message) -> HistoryRecord {
+        HistoryRecord(kind: kind, sourceID: String(offset), conversationID: "test",
+                      date: start.addingTimeInterval(Double(offset)), outgoing: false,
+                      correspondent: "Example", title: "Example", body: "Example")
+    }
+
+    private func worker(_ rows: [HistoryRecord]) -> ArchiveWorker {
+        ArchiveWorker { kind, _, since, _, _ in
+            HistoryPage(records: rows.filter { $0.kind == kind && $0.date >= since }, next: nil, skipped: 0)
+        }
+    }
+
+    func testWakeIncludesNewHistoryAndDelayedSweepFindsOldSync() async throws {
+        var policy = ArchiveScanPolicy()
+        let root = temporary(), mailbox = RecoveryMailbox()
+        let first = policy.begin(plan, at: now)
+        XCTAssertEqual(first, plan)
+        let baseline = try await worker([row(1)]).run(first, root: root, expectedAccount: "synthetic",
+                                                     destination: mailbox)
+        policy.finish(baseline, began: now, full: true)
+        let wake = now.addingTimeInterval(7 * 3600)
+        policy.didWake(at: wake)
+        let immediate = policy.begin(plan, at: wake)
+        XCTAssertEqual(immediate.since, now.addingTimeInterval(-86_400))
+        // An event came in while the Mac slept. An older one synced late.
+        let history = worker([row(-1), row(1), row(2), row(20 * 86_400 + 600)])
+        let quick = try await history.run(immediate, root: root, expectedAccount: "synthetic", destination: mailbox)
+        XCTAssertEqual(quick.imported, 1)
+        policy.finish(quick, began: wake, full: false)
+        policy.didWake(at: wake.addingTimeInterval(100))
+        XCTAssertEqual(policy.sweepDue, wake.addingTimeInterval(600))
+        XCTAssertGreaterThan(policy.begin(plan, at: wake.addingTimeInterval(599)).since, start)
+        let later = wake.addingTimeInterval(600)
+        let sweep = policy.begin(plan, at: later)
+        XCTAssertEqual(sweep, plan)
+        let recovered = try await history.run(sweep, root: root, expectedAccount: "synthetic", destination: mailbox)
+        policy.finish(recovered, began: later, full: true)
+        XCTAssertEqual(recovered.imported, 1)
+        XCTAssertEqual(recovered.sources[.message]?.imported, 1)
+        XCTAssertEqual(recovered.totals?.archived, 3)
+        XCTAssertTrue(recovered.pendingBySource.isEmpty)
+        XCTAssertNil(policy.sweepDue)
+        XCTAssertEqual(policy.lastFullPass, later)
+        let attempts = await mailbox.writes
+        XCTAssertEqual(Set(attempts).count, 3)
+        XCTAssertEqual(attempts.count, 3)
+    }
+
+    func testFailedSweepCannotBeLostToTimerOrClockRollback() async throws {
+        var policy = ArchiveScanPolicy()
+        let success = try await worker([]).preview(plan)
+        let failed = try await ArchiveWorker { _, _, _, _, _ in throw CocoaError(.fileReadUnknown) }.preview(plan)
+        policy.finish(success, began: now, full: true)
+        XCTAssertEqual(policy.begin(plan, at: now.addingTimeInterval(100), manual: true), plan)
+        // No finish call when connection fails before scanning.
+        XCTAssertEqual(policy.begin(plan, at: now.addingTimeInterval(200)), plan)
+        policy.finish(failed, began: now.addingTimeInterval(200), full: true)
+        XCTAssertEqual(policy.lastFullPass, now)
+        XCTAssertEqual(policy.begin(plan, at: now.addingTimeInterval(300)), plan)
+        policy.finish(success, began: now.addingTimeInterval(300), full: true)
+        XCTAssertEqual(policy.begin(plan, at: now.addingTimeInterval(250)), plan)
+        policy.finish(success, began: now.addingTimeInterval(250), full: true)
+        XCTAssertEqual(policy.begin(plan, at: now.addingTimeInterval(250 + 86_400)), plan)
+    }
+
+    func testVerificationChecksOnlyRecentConfirmedIDsAndDoesNotRestoreDeletedMail() async throws {
+        let root = temporary(), mailbox = RecoveryMailbox()
+        let selected = ArchivePlan(inputs: [.message: store, .call: store], since: start)
+        let rows = (0..<7).map { row($0) } + [row(8, kind: .call)]
+        let history = worker(rows)
+        let result = try await history.run(selected, root: root, expectedAccount: "synthetic", destination: mailbox)
+        XCTAssertEqual(result.imported, 8)
+        let events = await mailbox.writes
+        let removed = try XCTUnwrap(events.dropFirst(4).first)
+        await mailbox.remove(removed)
+        // Simulate an additional interrupted submission and a pending one.
+        let ledger = try ArchiveLedger(directory: ArchiveWorker.directory(root: root, account: "synthetic"))
+        let interrupted = ArchiveEvent(source: .message, id: UUID())
+        try await ledger.enqueue(interrupted)
+        let claim = try await ledger.claim(interrupted)
+        try await ledger.finish(claim, .ambiguous)
+        try await ledger.enqueue(ArchiveEvent(source: .call, id: UUID()))
+        let before = try await ledger.totals()
+        await ledger.close()
+        await mailbox.resetSearches()
+        let check = try await ArchiveVerification.verify(plan, root: root, expectedAccount: "synthetic",
+                                                         destination: mailbox)
+        let queries = await mailbox.searches
+        XCTAssertEqual(queries, Array(events.dropLast().suffix(5).reversed()))
+        XCTAssertEqual(check.sources[.message]?.found, 4)
+        XCTAssertEqual(check.sources[.message]?.checked, 5)
+        XCTAssertEqual(check.missing, [removed])
+        XCTAssertNil(check.sources[.call])
+        let repeatScan = try await history.run(selected, root: root, expectedAccount: "synthetic", destination: mailbox)
+        XCTAssertEqual(repeatScan.imported, 0)
+        XCTAssertEqual(repeatScan.review, [interrupted])
+        XCTAssertEqual(repeatScan.totals, before)
+        XCTAssertEqual(repeatScan.pendingBySource[.message]?.uncertain, 1)
+        XCTAssertEqual(repeatScan.pendingBySource[.call]?.queued, 1)
+        XCTAssertTrue(repeatScan.needsAttention)
+        let after = await mailbox.writes
+        XCTAssertEqual(after, events)
+    }
+
+    func testVerificationRefusesWrongAccountAndOfflineResults() async throws {
+        let root = temporary(), mailbox = RecoveryMailbox()
+        do {
+            _ = try await ArchiveVerification.verify(plan, root: root, expectedAccount: "other", destination: mailbox)
+            XCTFail("An unrecognized account cannot be checked")
+        } catch ArchiveWorker.Failure.wrongAccount {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        _ = try await worker([row(0)]).run(plan, root: root, expectedAccount: "synthetic", destination: mailbox)
+        await mailbox.setOffline(true)
+        do {
+            _ = try await ArchiveVerification.verify(plan, root: root, expectedAccount: "synthetic", destination: mailbox)
+            XCTFail("A failed lookup must never count as missing mail")
+        } catch let error as URLError { XCTAssertEqual(error.code, .notConnectedToInternet) }
+        await mailbox.setOffline(false)
+        let retry = try await ArchiveVerification.verify(plan, root: root, expectedAccount: "synthetic",
+                                                         destination: mailbox)
+        XCTAssertEqual(retry.sources[.message]?.found, 1)
+        XCTAssertTrue(retry.missing.isEmpty)
+    }
+
+    func testInterruptedSourceAndUnscannedSourceAreNotShownAsEmpty() async throws {
+        let root = temporary(), mailbox = RecoveryMailbox()
+        let selected = ArchivePlan(inputs: [.message: store, .call: store], since: start)
+        await mailbox.setOffline(true)
+        let result = try await worker([row(0)]).run(selected, root: root, expectedAccount: "synthetic",
+                                                   destination: mailbox)
+        XCTAssertTrue(result.needsAttention)
+        XCTAssertEqual(result.sources[.message]?.interrupted, true)
+        XCTAssertNil(result.sources[.call])
+        XCTAssertEqual(result.pendingBySource[.message]?.queued, 1)
+    }
+
+    func testScanUsesNewestValidDateAndReportsSkippedRows() async throws {
+        let records = [row(100), row(9), row(0), row(200, kind: .voicemail)]
+        let probe = ArchiveWorker { _, _, _, _, _ in HistoryPage(records: records, next: nil, skipped: 2) }
+        let result = try await probe.preview(plan)
+        XCTAssertTrue(result.complete)
+        XCTAssertTrue(result.needsAttention)
+        XCTAssertEqual(result.sources[.message]?.newest, start.addingTimeInterval(100))
+        XCTAssertEqual(result.sources[.message]?.skipped, 3)
+    }
+}

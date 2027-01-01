@@ -18,6 +18,10 @@ public struct SourceReport: Equatable, Sendable {
     public internal(set) var skipped = 0
     public internal(set) var unavailable = false
     public internal(set) var limited = false
+    public internal(set) var interrupted = false
+    public internal(set) var newest: Date?
+    public internal(set) var imported = 0
+    public internal(set) var matched = 0
     public var total: Int { incoming + outgoing }
 }
 
@@ -27,10 +31,17 @@ public struct ArchiveReport: Sendable {
     public internal(set) var matched = 0
     public internal(set) var destinationFailed = false
     public internal(set) var totals: ArchiveLedger.Totals?
+    public internal(set) var pendingBySource: [ArchiveKind: ArchiveLedger.Pending] = [:]
     public internal(set) var review: [ArchiveEvent] = []
+    /// Exhausting the local pages doesn't imply every row was readable or
+    /// every delivery succeeded. Report those two conditions separately.
     public var complete: Bool {
         !destinationFailed && !sources.isEmpty &&
         !sources.values.contains { $0.unavailable || $0.limited }
+    }
+    public var needsAttention: Bool {
+        destinationFailed || !review.isEmpty || sources.values.contains { $0.unavailable || $0.skipped > 0 }
+            || ((totals?.queued ?? 0) > 0 && !sources.values.contains { $0.limited })
     }
 }
 
@@ -94,6 +105,7 @@ public struct ArchiveWorker: Sendable {
               plan.inputs.values.allSatisfy({ $0.isFileURL && ["", "localhost"].contains($0.host ?? "") })
         else { throw Failure.invalidPlan }
         var report = ArchiveReport()
+        var reconciled: [ArchiveEvent.Source: Int] = [:]
         // Resolve interrupted imports even if the source has since disappeared.
         if let ledger, let destination {
             for attempt in try await ledger.awaitingReconciliation() {
@@ -104,6 +116,7 @@ public struct ArchiveWorker: Sendable {
                 if found {
                     try await ledger.reconcile(attempt, .found)
                     report.matched += 1
+                    reconciled[attempt.event.source, default: 0] += 1
                 }
             }
         }
@@ -111,6 +124,7 @@ public struct ArchiveWorker: Sendable {
         for kind in ArchiveKind.allCases {
             guard let file = plan.inputs[kind], !report.destinationFailed else { continue }
             var stats = SourceReport()
+            stats.matched = reconciled[kind.source, default: 0]
             var cursor: Int64 = 0
             var deliveries = 0
             pages: while true {
@@ -137,6 +151,7 @@ public struct ArchiveWorker: Sendable {
                         continue
                     }
                     if record.outgoing { stats.outgoing += 1 } else { stats.incoming += 1 }
+                    stats.newest = max(stats.newest ?? record.date, record.date)
                     if record.incomplete { stats.incomplete += 1 }
                     guard let destination, let ledger else { continue }
                     let item = ArchiveItem(accountID: destination.accountID, record: record)
@@ -156,12 +171,15 @@ public struct ArchiveWorker: Sendable {
                     if present {
                         try await ledger.finish(claim, .confirmed)
                         report.matched += 1
+                        stats.matched += 1
                         continue
                     }
                     let outcome = await destination.store(item)
                     try await ledger.finish(claim, outcome)
                     switch outcome {
-                    case .confirmed: report.imported += 1
+                    case .confirmed:
+                        report.imported += 1
+                        stats.imported += 1
                     case .requiresReview: continue
                     case .ambiguous, .failedBeforeWrite:
                         report.destinationFailed = true
@@ -171,11 +189,17 @@ public struct ArchiveWorker: Sendable {
                 guard let next = page.next else { break }
                 cursor = next
             }
+            stats.interrupted = report.destinationFailed
             report.sources[kind] = stats
         }
         try Task.checkCancellation()
         if let ledger {
-            report.totals = try await ledger.totals()
+            let totals = try await ledger.totals()
+            report.totals = totals
+            if totals.queued > 0 || totals.uncertain > 0 {
+                let pending = try await ledger.pendingBySource()
+                for kind in ArchiveKind.allCases { report.pendingBySource[kind] = pending[kind.source] }
+            }
             report.review = try await ledger.awaitingReconciliation().map(\.event)
         }
         return report

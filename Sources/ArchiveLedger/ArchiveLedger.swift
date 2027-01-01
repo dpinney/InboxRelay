@@ -129,7 +129,20 @@ public actor ArchiveLedger {
         public let uncertain: Int
     }
 
+    public struct Pending: Equatable, Sendable {
+        public let queued: Int
+        public let uncertain: Int
+    }
+
     public func totals() throws -> Totals { try store.totals() }
+
+    public func pendingBySource() throws -> [ArchiveEvent.Source: Pending] { try store.pendingBySource() }
+
+    /// Bounded diagnostic sample, in reverse ledger order, not message-date
+    /// order. Queued and interrupted attempts are never evidence of delivery.
+    public func recentConfirmed(for source: ArchiveEvent.Source) throws -> [ArchiveEvent] {
+        try store.recentConfirmed(for: source)
+    }
 
     private func transition(_ claim: Attempt, from: String, to: String) throws {
         // Rotate a retry to the back so one inaccessible event cannot block the backlog.
@@ -250,12 +263,13 @@ private final class LedgerStore {
         }.first
     }
 
+    // All-time totals use the covering work_queue index. Group only outstanding
+    // rows by source so large archives do not need a table lookup per old copy.
     func totals() throws -> ArchiveLedger.Totals {
         let counts = try query("""
-            SELECT count(CASE WHEN stage='archived' THEN 1 END),
-                   count(CASE WHEN stage='queued' THEN 1 END),
-                   count(CASE WHEN stage IN ('writing','reconcile') THEN 1 END)
-            FROM events
+            SELECT (SELECT count(*) FROM events WHERE stage='archived'),
+                   (SELECT count(*) FROM events WHERE stage='queued'),
+                   (SELECT count(*) FROM events WHERE stage IN ('writing','reconcile'))
             """) { row in
             ArchiveLedger.Totals(archived: Int(sqlite3_column_int64(row, 0)),
                                  queued: Int(sqlite3_column_int64(row, 1)),
@@ -263,6 +277,28 @@ private final class LedgerStore {
         }
         guard let count = counts.first else { throw Failure.corruptRecord }
         return count
+    }
+
+    func pendingBySource() throws -> [ArchiveEvent.Source: ArchiveLedger.Pending] {
+        let counts = try query("""
+            SELECT kind, count(CASE WHEN stage='queued' THEN 1 END),
+                   count(CASE WHEN stage IN ('writing','reconcile') THEN 1 END)
+            FROM events WHERE stage IN ('queued','writing','reconcile') GROUP BY kind
+            """) { row in
+            guard let raw = sqlite3_column_text(row, 0),
+                  let source = ArchiveEvent.Source(rawValue: String(cString: raw))
+            else { throw Failure.corruptRecord }
+            return (source, ArchiveLedger.Pending(queued: Int(sqlite3_column_int64(row, 1)),
+                                                 uncertain: Int(sqlite3_column_int64(row, 2))))
+        }
+        return Dictionary(uniqueKeysWithValues: counts)
+    }
+
+    func recentConfirmed(for source: ArchiveEvent.Source) throws -> [ArchiveEvent] {
+        try query("""
+            SELECT kind,event_id FROM events WHERE stage='archived' AND kind=?
+            ORDER BY position DESC LIMIT 5
+            """, [source.rawValue], row: event)
     }
 
     func firstQueued() throws -> ArchiveEvent? {

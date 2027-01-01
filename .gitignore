@@ -14,6 +14,7 @@ DerivedData/
 Local.xcconfig
 *.xcarchive
 /MailCard.png
+/MailWidgets.png
 *.p8
 *.pfx
 *.ipa

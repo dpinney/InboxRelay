@@ -5,11 +5,15 @@ public struct Counts: Codable, Sendable, Equatable {
     public let drafts: Int
     public let unread: Int
     public let asOf: Date
-    public init(inbox: Int, drafts: Int, unread: Int, asOf: Date) {
+    /// Missing on pre-0.4 caches and when the optional query is off or unavailable.
+    public let flagged: Int?
+
+    public init(inbox: Int, drafts: Int, unread: Int, asOf: Date, flagged: Int? = nil) {
         self.inbox = inbox
         self.drafts = drafts
         self.unread = unread
         self.asOf = asOf
+        self.flagged = flagged
     }
 
     /// A clock correction can put either the initial reading or a later
@@ -45,7 +49,7 @@ public struct ReminderSummary: Codable, Sendable, Equatable {
 
 /// Expiration of one data source must never reset the other to zero.
 public struct MailSnapshot: Equatable, Sendable {
-    public let inbox, drafts, unread, reminderCount: Int?
+    public let inbox, drafts, unread, reminderCount, flagged: Int?
     public let mailDate, reminderDate: Date?
     public let reminderPartial: Bool
 
@@ -54,6 +58,7 @@ public struct MailSnapshot: Equatable, Sendable {
         inbox = mail?.inbox
         drafts = mail?.drafts
         unread = mail?.unread
+        flagged = mail?.flagged
         mailDate = mail?.asOf
         reminderCount = fresh?.count
         reminderDate = fresh?.asOf

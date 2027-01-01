@@ -112,12 +112,13 @@ enum RelayBridge {
     static let kind = "InboxRelay.Mail"
     private static let reminderKey = "reminderSummary.v1"
 
-    // Only Connect writes a credential. Every cache write carries a revision,
-    // so an old widget request can never restore a disconnected account.
+    // Only the host changes credentials or settings. Rotate the revision
+    // on either change so in-flight widget requests can never undo it.
     private struct Connection: Codable, Sendable {
         let revision: UUID
         let token: String
         let initial: Counts
+        let countFlagged: Bool?
     }
 
     private struct CachedMail: Codable {
@@ -129,7 +130,20 @@ enum RelayBridge {
         try SharedVault.read(Connection.self, "connection")
     }
 
-    static func connected() -> Bool { (try? account()) != nil }
+    static func hasConnection() throws -> Bool { try account() != nil }
+    static func flaggedEnabled() -> Bool { (try? account())?.countFlagged == true }
+
+    static func setFlaggedEnabled(_ enabled: Bool) throws {
+        guard let current = try account() else { throw MailFailure(message: "Check JMAP token") }
+        guard enabled != (current.countFlagged == true) else { return }
+        // Carry forward the most recent verified counts but never retain
+        // flagged data after the user disables this optional query.
+        let counts = latest(current) ?? current.initial
+        let base = Counts(inbox: counts.inbox, drafts: counts.drafts, unread: counts.unread, asOf: counts.asOf)
+        let updated = Connection(revision: UUID(), token: current.token, initial: base, countFlagged: enabled)
+        try SharedVault.write(updated, "connection")
+        try? SharedVault.remove("latest")
+    }
 
     private static func latest(_ account: Connection) -> Counts? {
         guard let item = try? SharedVault.read(CachedMail.self, "latest"),
@@ -141,7 +155,7 @@ enum RelayBridge {
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let counts = try await Fastmail.fetch(token: token)
         try Task.checkCancellation()
-        let next = Connection(revision: UUID(), token: token, initial: counts)
+        let next = Connection(revision: UUID(), token: token, initial: counts, countFlagged: false)
         try SharedVault.write(next, "connection")
         try? SharedVault.remove("latest")
         return snapshot()
@@ -154,7 +168,7 @@ enum RelayBridge {
 
     static func refresh() async throws -> MailSnapshot {
         guard let start = try account() else { return snapshot() }
-        let fresh = try await Fastmail.fetch(token: start.token)
+        let fresh = try await Fastmail.fetch(token: start.token, includeFlagged: start.countFlagged == true)
         try Task.checkCancellation()
         if let active = try account(), active.revision == start.revision,
            fresh.replacing(latest(active)) == fresh {

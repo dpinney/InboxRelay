@@ -25,7 +25,7 @@ public enum Fastmail {
         }
     }
 
-    public static func fetch(token: String) async throws -> Counts {
+    public static func fetch(token: String, includeFlagged: Bool = false) async throws -> Counts {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
@@ -35,7 +35,7 @@ public enum Fastmail {
         config.timeoutIntervalForResource = 12
         let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        return try await fetch(token: token) { try await session.data(for: $0) }
+        return try await fetch(token: token, includeFlagged: includeFlagged) { try await session.data(for: $0) }
     }
 
     private struct SessionInfo: Decodable {
@@ -70,9 +70,21 @@ public enum Fastmail {
         }
     }
 
+    // A failed optional method must not invalidate a good Mailbox/get.
+    // Decode the two positions independently, keeping their invocation tags.
     private struct Response: Decodable {
-        let methodResponses: [Invocation]?
+        private enum CodingKeys: CodingKey { case methodResponses, status }
+        let primary: Invocation?
+        let secondary: Invocation?
         let status: Int?
+
+        init(from decoder: Decoder) throws {
+            let object = try decoder.container(keyedBy: CodingKeys.self)
+            status = try object.decodeIfPresent(Int.self, forKey: .status)
+            var methods = try? object.nestedUnkeyedContainer(forKey: .methodResponses)
+            primary = try? methods?.decode(Invocation.self)
+            secondary = methods?.count == 2 ? try? methods?.decode(Invocation.self) : nil
+        }
     }
 
     // Inspect the original bytes first, then reconstruct the URL from the
@@ -122,7 +134,7 @@ public enum Fastmail {
         return MailFailure(message: label)
     }
 
-    static func fetch(token: String, transport: Transport) async throws -> Counts {
+    static func fetch(token: String, includeFlagged: Bool = false, transport: Transport) async throws -> Counts {
         let credential = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !credential.isEmpty, credential.utf8.allSatisfy({ (33...126).contains($0) })
         else { throw MailFailure(message: "Check JMAP token") }
@@ -156,14 +168,24 @@ public enum Fastmail {
         else { throw MailFailure(message: "Check mail access") }
         let api = try endpoint(info.apiUrl)
 
-        func call(_ method: String, _ arguments: [String: Any], _ tag: String) async throws -> Payload {
+        func call(_ method: String, _ arguments: [String: Any], _ tag: String) async throws -> (Payload, Int?) {
             let stage = tag == "counts" ? "Counts" : "Unread"
-            let invocation: [Any] = [method, arguments, tag]
+            var calls: [[Any]] = [[method, arguments, tag]]
+            let flags = includeFlagged && tag == "counts"
+            if flags {
+                // Batch with mailbox totals. Ask only for a count and
+                // avoid another network round trip, even on a slow link.
+                let query: [String: Any] = [
+                    "accountId": account, "limit": 0, "calculateTotal": true,
+                    "collapseThreads": false, "filter": ["hasKeyword": "$flagged"]
+                ]
+                calls.append(["Email/query", query, "flags"])
+            }
             let result: Response = try await request(api, stage: stage, body: [
-                "using": [core, mail], "methodCalls": [invocation]
+                "using": [core, mail], "methodCalls": calls
             ])
             if let status = result.status { try check(status, stage: stage) }
-            guard let response = result.methodResponses?.first, response.tag == tag
+            guard let response = result.primary, response.tag == tag
             else { throw MailFailure(message: stage + " format") }
             if response.method == "error" {
                 let label: String
@@ -178,7 +200,12 @@ public enum Fastmail {
             }
             guard response.method == method, response.payload.accountId == account
             else { throw MailFailure(message: stage + " mismatch") }
-            return response.payload
+            guard flags, let extra = result.secondary,
+                  extra.method == "Email/query", extra.tag == "flags",
+                  extra.payload.accountId == account, let total = extra.payload.total,
+                  (0...9_007_199_254_740_991).contains(total)
+            else { return (response.payload, nil) }
+            return (response.payload, total)
         }
 
         func mailbox(_ role: String, in list: [Mailbox]) throws -> Mailbox {
@@ -197,7 +224,7 @@ public enum Fastmail {
             // A slow follow-up query should not make an earlier mailbox
             // sample supersede a newer app or widget refresh.
             let asOf = Date()
-            let folders = try await call("Mailbox/get", [
+            let (folders, flagged) = try await call("Mailbox/get", [
                 "accountId": account, "properties": ["id", "role", "totalEmails", "unreadEmails"]
             ], "counts")
             guard let list = folders.list else { throw MailFailure(message: "Counts format") }
@@ -206,7 +233,8 @@ public enum Fastmail {
             guard inbox.id != drafts.id else { throw MailFailure(message: "Check mailboxes") }
             let unread = inbox.unreadEmails + drafts.unreadEmails
             func counts(_ unique: Int) -> Counts {
-                Counts(inbox: inbox.totalEmails, drafts: drafts.totalEmails, unread: unique, asOf: asOf)
+                Counts(inbox: inbox.totalEmails, drafts: drafts.totalEmails, unread: unique, asOf: asOf,
+                       flagged: flagged)
             }
             guard inbox.unreadEmails > 0 && drafts.unreadEmails > 0 else { return counts(unread) }
 
@@ -215,7 +243,7 @@ public enum Fastmail {
                 ["operator": "OR", "conditions": [["inMailbox": inbox.id], ["inMailbox": drafts.id]]],
                 ["notKeyword": "$seen"], ["notKeyword": "$draft"]
             ]
-            let union = try await call("Email/query", [
+            let (union, _) = try await call("Email/query", [
                 "accountId": account, "limit": 0, "calculateTotal": true, "collapseThreads": false,
                 "filter": ["operator": "AND", "conditions": conditions]
             ], "unique")

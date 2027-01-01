@@ -88,7 +88,7 @@ struct ArchiveView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Archive to Fastmail").font(.title.bold())
                 if controller.enabled {
-                    Label("Running on this Mac", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Label("Running on this Mac", systemImage: "desktopcomputer").foregroundStyle(.secondary)
                 } else {
                     Text("Off · No mail will be imported").foregroundStyle(.secondary)
                 }
@@ -111,7 +111,8 @@ struct ArchiveView: View {
                     metric(counts.queued, "Queued")
                     metric(counts.uncertain, "Review")
                 }
-                Text("All runs for this account. Unscanned history is excluded.").font(.caption).foregroundStyle(.secondary)
+                Text("All runs for this account. Confirmed includes past deliveries, even if later deleted. Unscanned history is excluded.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if !result.review.isEmpty {
                     DisclosureGroup("Check unconfirmed copies") {
                         ForEach(result.review, id: \.self) { event in
@@ -125,12 +126,45 @@ struct ArchiveView: View {
             }
             HStack {
                 Button("Check now") { controller.run(manual: true) }.disabled(controller.busy)
-                if let last = controller.lastRun, let report = controller.report {
-                    Text("\(last.formatted(date: .omitted, time: .shortened)) · \(report.imported) imported · \(report.matched) matched")
-                        .font(.callout).foregroundStyle(.secondary)
+                Button(controller.verifying ? "Verifying…" : "Verify recent copies") { controller.verifyRecent() }
+                    .disabled(controller.busy || controller.report?.totals?.archived == 0 || controller.report == nil)
+            }
+            Text("Check now scans from the start date. Verify searches all Fastmail folders for the last five confirmed IDs in ledger order per selected source, across runs. It never restores mail.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let result = controller.verification {
+                verification(result)
+            }
+        }
+    }
+
+    private func verification(_ result: ArchiveVerification) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Spot check · \(result.asOf.formatted())").fontWeight(.medium)
+                Spacer()
+                Button("Dismiss") { controller.dismissVerification() }.disabled(controller.busy)
+            }
+            ForEach(ArchiveKind.allCases, id: \.self) { kind in
+                if let sample = result.sources[kind] {
+                    Text(sample.checked == 0 ? "\(kind.name) · No confirmed copies" :
+                            "\(kind.name) · \(sample.found) of \(sample.checked) found")
+                        .monospacedDigit()
+                }
+            }
+            if !result.missing.isEmpty {
+                Text("Some IDs didn’t match. If you deleted those copies, dismiss this check. Otherwise allow time for indexing and verify again.")
+                    .foregroundStyle(.orange)
+                DisclosureGroup("Show unmatched Message-IDs") {
+                    ForEach(result.missing, id: \.self) { event in
+                        Text(event.messageID).font(.caption.monospaced()).textSelection(.enabled)
+                            .privacySensitive()
+                    }
                 }
             }
         }
+        .font(.callout)
+        .padding(12)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func metric(_ count: Int, _ name: String) -> some View {
@@ -159,7 +193,16 @@ struct ArchiveView: View {
     private var sources: some View {
         VStack(alignment: .leading, spacing: 11) {
             Label(controller.enabled ? "Latest scan" : "Choose synced history", systemImage: "internaldrive").font(.headline)
-            if !controller.enabled {
+            if controller.enabled {
+                if let last = controller.lastRun, let from = controller.scannedFrom, let result = controller.report {
+                    Text("\(from.formatted()) – \(last.formatted()) · \(result.imported) imported · \(result.matched) matched")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let due = controller.schedule.sweepDue {
+                    Text("After wake, InboxRelay scans the full date range again on the first check after \(due.formatted()).")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
                 #if INBOXRELAY_TESTFLIGHT
                 Text("Choose each database’s folder so InboxRelay can read recent SQLite changes. Paste its path with ⇧⌘G. macOS may restrict access. Preview locally before switching over.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -193,17 +236,47 @@ struct ArchiveView: View {
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             #endif
                         }
-                        if let stats = (controller.enabled ? controller.report : controller.preview)?.sources[kind] {
-                            if stats.unavailable { Text("Can’t read this database").foregroundStyle(.orange) }
-                            else {
-                                Text("\(stats.incoming) incoming · \(stats.outgoing) outgoing · \(stats.incomplete) partial · \(stats.skipped) skipped\(stats.limited ? " · more pending" : "")")
-                                    .font(.callout).monospacedDigit()
-                            }
+                        if let result = controller.enabled ? controller.report : controller.preview {
+                            sourceDetails(kind, result)
                         }
                     }
                 }
             }
         }.disabled(controller.busy)
+    }
+
+    @ViewBuilder
+    private func sourceDetails(_ kind: ArchiveKind, _ result: ArchiveReport) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let stats = result.sources[kind] {
+                if stats.unavailable {
+                    Text("Can’t read this database. Check access.").foregroundStyle(.orange)
+                } else if stats.interrupted {
+                    Text("Scan stopped during a Fastmail request.").foregroundStyle(.orange)
+                } else if stats.limited {
+                    Text("Catching up. More records remain.")
+                } else if stats.total == 0 && stats.skipped == 0 {
+                    Text("No matching records in this period.").foregroundStyle(.secondary)
+                }
+                if stats.total > 0 {
+                    Text("\(stats.incoming) incoming · \(stats.outgoing) outgoing · \(stats.incomplete) partial")
+                    if let newest = stats.newest {
+                        Text("Newest seen · \(newest.formatted())").foregroundStyle(.secondary)
+                    }
+                    if controller.enabled {
+                        Text("\(stats.imported) imported · \(stats.matched) matched")
+                    }
+                }
+                if stats.skipped > 0 {
+                    Text("\(stats.skipped) skipped. Check the originals on this Mac.").foregroundStyle(.orange)
+                }
+            } else if result.destinationFailed {
+                Text("Not scanned. Fastmail check failed.").foregroundStyle(.orange)
+            }
+            if let counts = result.pendingBySource[kind] {
+                Text("All runs · \(counts.queued) queued · \(counts.uncertain) to review").foregroundStyle(.orange)
+            }
+        }.font(.callout).monospacedDigit().privacySensitive()
     }
 
     private var preview: some View {
@@ -221,7 +294,7 @@ struct ArchiveView: View {
             }
             Button("Preview locally") { controller.check() }
                 .buttonStyle(.bordered)
-            if controller.preview?.complete == true {
+            if let preview = controller.preview, preview.complete, !preview.needsAttention {
                 Label("Preview complete. Compare these counts with your devices.", systemImage: "checkmark.circle")
                     .font(.callout)
             }
