@@ -43,6 +43,12 @@ Each new copy goes directly into Fastmail’s **Archive** with the **read** flag
 
 InboxRelay uses [JMAP Email/import](https://www.rfc-editor.org/rfc/rfc8621.html#section-4.8). The message uses non-deliverable addresses under `inboxrelay.invalid`. **Reply in Messages.** Replying to the archived email cannot send an SMS. The app never submits outgoing email, sends texts, records calls or modifies the original databases.
 
+## Pause, change the selection or replace a token
+
+Pause requests cancellation. A copy already in flight can finish. The Mac records a local stop before saving the paused state to Keychain. If a warning appears, retry after unlocking Keychain. If both saves fail, the pause lasts only for the current session. Disconnect or revoke the writer token before quitting if the warning persists.
+
+Removing a source keeps the prior start time for the remaining unchanged sources. Adding or redirecting a source resets the date choice. Check the date before restarting. After choosing **Replace token**, verify the new account or cancel the change, then preview again before restarting.
+
 ## Check the archive after a gap
 
 1. Open **Archive** on the Mac. Check each source separately. Compare its newest observed event with Messages or Phone. A completed scan only covers history available to this Mac. A short follow-up scan can miss older changes, so the app retains warnings about skipped rows from the last full pass.

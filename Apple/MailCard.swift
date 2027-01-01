@@ -34,7 +34,7 @@ actor MailWidgetRequests {
         }
         let task = Task<Bool, Never> {
             do {
-                _ = try await RelayBridge.refresh()
+                try await RelayBridge.refresh(widget: true)
                 return true
             } catch {
                 return false
@@ -54,7 +54,9 @@ struct RefreshMailCountsIntent: AppIntent {
     static var openAppWhenRun: Bool { false }
 
     func perform() async throws -> some IntentResult {
-        _ = await MailWidgetRequests.shared.refresh(manual: true)
+        if await MailWidgetRequests.shared.refresh(manual: true) {
+            WidgetCenter.shared.reloadTimelines(ofKind: RelayBridge.kind)
+        }
         return .result()
     }
 }
@@ -214,7 +216,7 @@ struct MailCard: View {
                     if featured == .unread {
                         Text("Drafts + Inbox").font(.system(size: 11, weight: .medium))
                     } else if featured == .flagged && snapshot.flagged == nil {
-                        Text("Check app settings").font(.system(size: 11, weight: .medium))
+                        Text("Flagged unavailable").font(.system(size: 11, weight: .medium))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -362,7 +364,7 @@ struct MailCard: View {
         switch counter {
         case .unread: return "Drafts + Inbox"
         case .reminders: return "Apple Mail on Mac"
-        case .flagged where snapshot.flagged == nil: return "Check app settings"
+        case .flagged where snapshot.flagged == nil: return "Flagged unavailable"
         default: return "Fastmail"
         }
     }

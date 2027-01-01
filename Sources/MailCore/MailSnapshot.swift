@@ -70,9 +70,28 @@ public struct MailSnapshot: Equatable, Sendable {
 /// reading on activation and limit retries while offline or switching apps.
 struct MailRefreshPolicy {
     private var lastAttempt: Date?
+    private var pendingActivation = false
 
     mutating func recordAttempt(at now: Date = Date()) {
         lastAttempt = now
+        pendingActivation = false
+    }
+
+    mutating func cancelled() {
+        // A phase change can cancel a request before any response exists.
+        // Keep actual transport failures on the normal backoff.
+        lastAttempt = nil
+        pendingActivation = true
+    }
+
+    mutating func due(connected: Bool, mailDate: Date?, activating: Bool,
+                      busy: Bool, now: Date = Date()) -> Bool {
+        if activating { pendingActivation = true }
+        if !connected || mailDate.map({ (-60..<60).contains(now.timeIntervalSince($0)) }) == true {
+            pendingActivation = false
+        }
+        return !busy && shouldRefresh(connected: connected, mailDate: mailDate,
+                                      activating: pendingActivation, now: now)
     }
 
     func shouldRefresh(connected: Bool, mailDate: Date?, activating: Bool, now: Date = Date()) -> Bool {

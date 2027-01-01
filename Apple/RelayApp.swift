@@ -39,9 +39,9 @@ struct ReadOnlyFolder: Sendable {
 
 @MainActor
 final class RelayState: ObservableObject {
-    @Published var snapshot = RelayBridge.snapshot()
+    @Published var snapshot = MailSnapshot(mail: nil, reminder: nil)
     @Published private(set) var setup = MailSetup()
-    @Published private(set) var countsFlagged = RelayBridge.flaggedEnabled()
+    @Published private(set) var countsFlagged = false
     @Published private(set) var settingsIssue: String?
     @Published var busy = false
     private var refreshPolicy = MailRefreshPolicy()
@@ -65,7 +65,7 @@ final class RelayState: ObservableObject {
     }
     #endif
     #if os(iOS)
-    @Published private(set) var checkIn = RelayBridge.archiveCheckIn()
+    @Published private(set) var checkIn: RelayCheckIn?
     #endif
     #if os(macOS)
     #if INBOXRELAY_TESTFLIGHT
@@ -89,7 +89,7 @@ final class RelayState: ObservableObject {
 
     init() {
         RelayBridge.synchronize()
-        setup.inspect(mailDate: snapshot.mailDate, saved: RelayBridge.hasConnection)
+        update(reload: false)
         #if os(macOS)
         #if INBOXRELAY_TESTFLIGHT
         if let data = UserDefaults.standard.data(forKey: mailBookmark) {
@@ -113,9 +113,10 @@ final class RelayState: ObservableObject {
     }
 
     func update(reload: Bool = true) {
-        snapshot = RelayBridge.snapshot()
-        setup.inspect(mailDate: snapshot.mailDate, saved: RelayBridge.hasConnection)
-        countsFlagged = RelayBridge.flaggedEnabled()
+        let reading = RelayBridge.inspect()
+        snapshot = reading.snapshot
+        setup.inspect(mailDate: snapshot.mailDate, saved: reading.saved.get)
+        countsFlagged = reading.countFlagged
         #if os(iOS)
         checkIn = RelayBridge.archiveCheckIn()
         #endif
@@ -127,8 +128,8 @@ final class RelayState: ObservableObject {
     func refreshIfNeeded(activating: Bool) async {
         // First pick up any newer widget sample and iCloud changes.
         update(reload: false)
-        guard !busy, refreshPolicy.shouldRefresh(connected: setup.connected, mailDate: snapshot.mailDate,
-                                                activating: activating) else { return }
+        guard refreshPolicy.due(connected: setup.connected, mailDate: snapshot.mailDate,
+                                activating: activating, busy: busy) else { return }
         await refresh()
     }
 
@@ -170,8 +171,8 @@ final class RelayState: ObservableObject {
         refreshPolicy.recordAttempt()
         defer { busy = false }
         do {
-            if let newToken { _ = try await RelayBridge.connect(token: newToken) }
-            else { _ = try await RelayBridge.refresh() }
+            if let newToken { try await RelayBridge.connect(token: newToken) }
+            else { try await RelayBridge.refresh() }
             setup.succeeded(connectedNewToken: newToken != nil)
             if newToken != nil { settingsIssue = nil }
             update(reload: false)
@@ -182,7 +183,8 @@ final class RelayState: ObservableObject {
         } catch {
             // Don't trigger a second fetch from WidgetKit on a network error.
             update(reload: false)
-            if !Task.isCancelled { setup.failed(error, testingToken: newToken != nil) }
+            if Task.isCancelled { refreshPolicy.cancelled() }
+            else { setup.failed(error, testingToken: newToken != nil) }
             return false
         }
     }
@@ -370,6 +372,12 @@ private struct RelayMenu: View {
             Text(archive.menuSummary)
             Button("Check archive now") { archive.run(manual: true) }.disabled(archive.busy)
             Button("Pause archive") { archive.pause() }
+            Divider()
+        } else if archive.safetyNotice != nil {
+            Text(archive.settingsUnavailable ? "Archive settings unavailable" : "Archive pause needs attention")
+            if !archive.settingsUnavailable {
+                Button("Save archive pause again") { archive.retrySettings() }.disabled(archive.busy)
+            }
             Divider()
         }
         Button("Quit InboxRelay") { NSApplication.shared.terminate(nil) }

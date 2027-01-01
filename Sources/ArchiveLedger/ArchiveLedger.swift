@@ -97,6 +97,17 @@ public actor ArchiveLedger {
         return try enqueue(event)
     }
 
+    /// Read one page without allocating any new work. Only confirmed rows
+    /// can be skipped. Every other event still goes through prepare and claim.
+    public func confirmed(in page: [ArchiveEvent]) throws -> Set<ArchiveEvent> {
+        if try store.hasActiveWriter() { throw Failure.writerBusy }
+        var result = Set<ArchiveEvent>()
+        for event in page where try store.stage(of: event) == "archived" {
+            result.insert(event)
+        }
+        return result
+    }
+
     public func claim(_ event: ArchiveEvent) throws -> Attempt {
         if try store.hasActiveWriter() { throw Failure.writerBusy }
         let claim = Attempt(event: event, ticket: UUID())

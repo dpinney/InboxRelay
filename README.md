@@ -4,7 +4,7 @@
 
 InboxRelay shows Fastmail counts and Apple Mail’s Remind Me on iPhone and Mac. Pick a small, medium or large widget. The medium widget starts with Drafts, Inbox and Remind Me, plus an unread badge. The Mac can share its reminder count through iCloud and archive synced texts, calls and available voicemail transcripts to Fastmail.
 
-![InboxRelay in light and dark mode with example counts](Docs/MailCard.png)
+![Small, medium and large InboxRelay widgets in light and dark mode](Docs/MailWidgets.png)
 
 *Sample counts rendered by SwiftUI on macOS.*
 

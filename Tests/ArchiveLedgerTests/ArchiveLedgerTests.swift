@@ -14,6 +14,31 @@ final class ArchiveLedgerTests: XCTestCase {
         return try XCTUnwrap(next)
     }
 
+    func testPageSkipsOnlyConfirmedEventsAndNeverEnqueuesAnything() async throws {
+        let ledger = try ArchiveLedger(directory: temporaryDirectory())
+        let done = ArchiveEvent(source: .message, id: UUID())
+        let unknown = ArchiveEvent(source: .call, id: done.id)
+        let pending = ArchiveEvent(source: .message, id: UUID())
+        let review = ArchiveEvent(source: .voicemail, id: UUID())
+        for event in [done, pending, review] { try await ledger.enqueue(event) }
+        let first = try await ledger.claim(done)
+        do {
+            _ = try await ledger.confirmed(in: [done, pending])
+            XCTFail("Read through an active writer")
+        } catch ArchiveLedger.Failure.writerBusy {}
+        try await ledger.finish(first, .confirmed)
+        let second = try await ledger.claim(review)
+        try await ledger.finish(second, .ambiguous)
+        let before = try await ledger.totals()
+        let page = try await ledger.confirmed(in: [pending, done, review, unknown, done])
+        let after = try await ledger.totals()
+        XCTAssertEqual(page, [done])
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(after.queued, 1)
+        XCTAssertEqual(after.uncertain, 1)
+        await ledger.close()
+    }
+
     func testRescanningLargeBacklogAcrossRestarts() async throws {
         let directory = temporaryDirectory()
         let initial = try ArchiveLedger(directory: directory)

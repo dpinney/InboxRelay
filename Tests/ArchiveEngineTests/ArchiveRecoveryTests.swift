@@ -104,6 +104,48 @@ final class ArchiveRecoveryTests: XCTestCase {
         XCTAssertEqual(policy.begin(plan, at: now.addingTimeInterval(250 + 86_400)), plan)
     }
 
+    func testSleepingThroughASweepStillAllowsDelayedSyncAfterSecondWake() async throws {
+        let complete = try await worker([]).preview(plan)
+        var policy = ArchiveScanPolicy()
+        policy.finish(complete, began: now, full: true)
+        policy.didWake(at: now.addingTimeInterval(60))
+        let nextWake = now.addingTimeInterval(3600)
+        policy.didWake(at: nextWake)
+        // A pass already running when sleep began can finish after wake.
+        policy.finish(complete, began: now.addingTimeInterval(180), full: true)
+        XCTAssertEqual(policy.begin(plan, at: nextWake), plan)
+        policy.finish(complete, began: nextWake, full: true)
+        XCTAssertEqual(policy.sweepDue, nextWake.addingTimeInterval(600))
+        XCTAssertGreaterThan(policy.begin(plan, at: nextWake.addingTimeInterval(120)).since, plan.since)
+        XCTAssertEqual(policy.begin(plan, at: nextWake.addingTimeInterval(600)), plan)
+    }
+
+    func testInactiveQueueSurvivesANarrowerPlanWithoutEndlessFullScans() async throws {
+        let root = temporary(), mailbox = RecoveryMailbox()
+        let history = worker([row(1), row(2, kind: .call)])
+        let directory = ArchiveWorker.directory(root: root, account: "synthetic")
+        let ledger = try ArchiveLedger(directory: directory)
+        for record in [row(1), row(2, kind: .call)] {
+            try await ledger.enqueue(ArchiveItem(accountID: "synthetic", record: record).event)
+        }
+        await ledger.close()
+        let limited = ArchivePlan(inputs: [.message: store], since: start.addingTimeInterval(120))
+        var policy = ArchiveScanPolicy()
+        let scan = try await history.run(limited, root: root, expectedAccount: "synthetic", destination: mailbox)
+        XCTAssertTrue(scan.complete)
+        XCTAssertTrue(scan.needsAttention)
+        XCTAssertEqual(scan.pendingBySource[.call]?.queued, 1)
+        XCTAssertEqual(scan.pendingBySource[.message]?.queued, 1)
+        XCTAssertEqual(scan.imported, 0)
+        policy.finish(scan, began: now, full: true)
+        XCTAssertGreaterThan(policy.begin(limited, at: now.addingTimeInterval(120)).since, limited.since)
+        XCTAssertEqual(policy.begin(limited, at: now.addingTimeInterval(86_400)), limited)
+        let restored = ArchivePlan(inputs: [.message: store, .call: store], since: start)
+        let result = try await history.run(restored, root: root, expectedAccount: "synthetic", destination: mailbox)
+        XCTAssertEqual(result.imported, 2)
+        XCTAssertEqual(result.totals?.queued, 0)
+    }
+
     func testShorterWindowCannotMaskSkippedHistoricalRows() async throws {
         var policy = ArchiveScanPolicy()
         let gap = try await ArchiveWorker { _, _, _, _, _ in

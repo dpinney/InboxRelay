@@ -58,39 +58,60 @@ struct CheckBridge {
         let initial: Counts
     }
 
+    private struct Cache: Codable {
+        let revision: UUID
+        let counts: Counts
+    }
+
     static func require(_ ok: Bool, _ label: String) throws {
         if !ok { throw TestFailure.assertion(label) }
     }
 
     static func race(_ change: () async throws -> Void) async throws -> MailSnapshot {
         await Fastmail.fake.suspendNext()
-        let old = Task { try await RelayBridge.refresh() }
+        let old = Task { try await RelayBridge.refresh(widget: true) }
         try await Fastmail.fake.waitForRequest()
         try await change()
         await Fastmail.fake.resume()
-        return try await old.value
+        try await old.value
+        return RelayBridge.snapshot()
     }
 
     static func main() async throws {
         let old = PreviousConnection(revision: UUID(), token: "19",
             initial: Counts(inbox: 18, drafts: 1, unread: 0, asOf: Date().addingTimeInterval(-60)))
         try SharedVault.write(old, "connection")
-        try require(try RelayBridge.hasConnection(), "lost saved connection")
-        try require(RelayBridge.snapshot().inbox == 18 && !RelayBridge.flaggedEnabled(), "old preferences")
-        _ = try await RelayBridge.refresh()
+        try require(try RelayBridge.inspect().saved.get(), "lost saved connection")
+        try require(RelayBridge.snapshot().inbox == 18 && !RelayBridge.inspect().countFlagged, "old preferences")
+        // Simulate the two processes committing their results out of order.
+        // Even if the older operation wins the last write, it can only
+        // update its own slot. Prior versions used the "latest" slot.
+        func seed(_ name: String, _ count: Int, _ age: Double, revision: UUID? = nil) throws {
+            let sample = Counts(inbox: count, drafts: 0, unread: 0, asOf: Date().addingTimeInterval(-age))
+            try SharedVault.write(Cache(revision: revision ?? old.revision, counts: sample), name)
+        }
+        try seed("latest", 25, 5)
+        try seed("latest.widget", 24, 10)
+        try require(RelayBridge.snapshot().inbox == 25, "late widget replaced host count")
+        try seed("latest.widget", 26, 2)
+        try seed("latest", 23, 25)
+        try require(RelayBridge.snapshot().inbox == 26, "late host replaced widget count")
+        try seed("latest.widget", 99, 1, revision: UUID())
+        try require(RelayBridge.snapshot().inbox == 23, "foreign revision")
+        try await RelayBridge.refresh()
         try require(RelayBridge.snapshot().inbox == 19, "cache update")
         try RelayBridge.setFlaggedEnabled(true)
         try require(RelayBridge.snapshot().inbox == 19 && RelayBridge.snapshot().flagged == nil, "opt in")
-        _ = try await RelayBridge.refresh()
+        try await RelayBridge.refresh()
         try require(RelayBridge.snapshot().flagged == 11, "count load")
 
         let disabled = try await race { try RelayBridge.setFlaggedEnabled(false) }
-        try require(!RelayBridge.flaggedEnabled() && disabled.flagged == nil, "late count after opt out")
+        try require(!RelayBridge.inspect().countFlagged && disabled.flagged == nil, "late count after opt out")
         try RelayBridge.setFlaggedEnabled(true)
-        let changed = try await race { _ = try await RelayBridge.connect(token: "31") }
-        try require(changed.inbox == 31 && !RelayBridge.flaggedEnabled(), "account replacement")
+        let changed = try await race { try await RelayBridge.connect(token: "31") }
+        try require(changed.inbox == 31 && !RelayBridge.inspect().countFlagged, "account replacement")
         do {
-            _ = try await RelayBridge.connect(token: "invalid")
+            try await RelayBridge.connect(token: "invalid")
             throw TestFailure.assertion("bad replacement accepted")
         } catch TestFailure.badCredential {}
         try require(RelayBridge.snapshot().inbox == 31, "good token lost")
@@ -99,7 +120,10 @@ struct CheckBridge {
         let cleared = try await race { try RelayBridge.disconnect() }
         try require(cleared.inbox == nil && cleared.flagged == nil, "old refresh restored connection")
         try require(cleared.reminderCount == 7, "disconnect dropped independent reminders")
-        try require(try !RelayBridge.hasConnection(), "credential survived disconnect")
+        try require(try !RelayBridge.inspect().saved.get(), "credential survived disconnect")
+        for name in ["latest", "latest.widget"] {
+            try require(try SharedVault.read(Cache.self, name) == nil, "cache survived disconnect")
+        }
         print("Bridge checks passed for upgrade, opt-in, replacement, delayed responses and disconnect.")
     }
 }

@@ -142,7 +142,17 @@ public struct ArchiveWorker: Sendable {
                     break
                 }
                 stats.skipped += page.skipped
-                for record in page.records {
+                // Most rows on a full rescan already have confirmed copies.
+                // Use one actor hop per page, and derive conversation IDs only
+                // for actual deliveries. Preserve serial claims within a page.
+                let events = destination.map { target in
+                    page.records.map { ArchiveItem.event(accountID: target.accountID, record: $0) }
+                }
+                var confirmed = Set<ArchiveEvent>()
+                if let ledger, let events, events.count >= 8 {
+                    confirmed = try await ledger.confirmed(in: events)
+                }
+                for (offset, record) in page.records.enumerated() {
                     try Task.checkCancellation()
                     guard record.kind == kind, !record.sourceID.isEmpty,
                           record.date.timeIntervalSinceReferenceDate.isFinite, record.date >= plan.since,
@@ -153,27 +163,27 @@ public struct ArchiveWorker: Sendable {
                     if record.outgoing { stats.outgoing += 1 } else { stats.incoming += 1 }
                     stats.newest = max(stats.newest ?? record.date, record.date)
                     if record.incomplete { stats.incomplete += 1 }
-                    guard let destination, let ledger else { continue }
-                    let item = ArchiveItem(accountID: destination.accountID, record: record)
-                    guard try await ledger.prepare(item.event) else { continue }
+                    guard let destination, let ledger, let event = events?[offset] else { continue }
+                    guard !confirmed.contains(event), try await ledger.prepare(event) else { continue }
                     if deliveries >= batchSize {
                         stats.limited = true
                         break pages
                     }
                     deliveries += 1
                     let present: Bool
-                    do { present = try await destination.contains(item.event) }
+                    do { present = try await destination.contains(event) }
                     catch { report.destinationFailed = true; break pages }
                     // Delay the "writing" marker until the read-only preflight
                     // succeeds. Dying during a search cannot create an email.
                     try Task.checkCancellation()
-                    let claim = try await ledger.claim(item.event)
+                    let claim = try await ledger.claim(event)
                     if present {
                         try await ledger.finish(claim, .confirmed)
                         report.matched += 1
                         stats.matched += 1
                         continue
                     }
+                    let item = ArchiveItem(accountID: destination.accountID, event: event, record: record)
                     let outcome = await destination.store(item)
                     try await ledger.finish(claim, outcome)
                     switch outcome {

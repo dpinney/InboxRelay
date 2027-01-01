@@ -9,6 +9,7 @@ public struct ArchiveScanPolicy: Sendable {
     public private(set) var lastFullPass: Date?
     public private(set) var skippedOnFullPass: [ArchiveKind: Int] = [:]
     public private(set) var sweepDue: Date?
+    private var overdueWake: Date?
     private var fullPassRequired = true
     private static let day: TimeInterval = 86_400
 
@@ -16,12 +17,20 @@ public struct ArchiveScanPolicy: Sendable {
 
     public mutating func didWake(at now: Date) {
         let due = now.addingTimeInterval(600)
+        // If the Mac slept through a previous deadline, sweep immediately
+        // and again after the new wake's sync window. An in-flight pre-wake
+        // scan cannot acknowledge either obligation.
+        if let pending = sweepDue, pending <= now {
+            overdueWake = now
+            sweepDue = due
+            return
+        }
         // Repeated wake notifications must not postpone a pending sweep.
         sweepDue = min(sweepDue ?? due, due)
     }
 
     public mutating func begin(_ plan: ArchivePlan, at now: Date, manual: Bool = false) -> ArchivePlan {
-        guard !manual, !fullPassRequired, let lastPass, let lastFullPass,
+        guard !manual, !fullPassRequired, overdueWake == nil, let lastPass, let lastFullPass,
               now >= lastPass, now >= lastFullPass, now.timeIntervalSince(lastFullPass) < Self.day,
               sweepDue.map({ $0 > now }) ?? true else {
             // Persist the intent across errors, including a failed connection
@@ -43,8 +52,13 @@ public struct ArchiveScanPolicy: Sendable {
             // A later 24-hour scan cannot clear a gap outside its window.
             skippedOnFullPass = result.sources.compactMapValues { $0.skipped > 0 ? $0.skipped : nil }
             if let due = sweepDue, due <= began { sweepDue = nil }
+            if let wake = overdueWake, wake <= began { overdueWake = nil }
         }
-        fullPassRequired = (result.totals?.queued ?? 0) > 0
+        // A complete pass exhausted these inputs. The ledger also retains
+        // pending IDs from removed sources, deleted rows and earlier plans.
+        // Keep warning about them, but don't rescan years of history on every
+        // timer tick. Manual, wake and daily checks still cover the full plan.
+        fullPassRequired = false
     }
 }
 

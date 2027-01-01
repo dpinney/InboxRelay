@@ -126,12 +126,37 @@ enum RelayBridge {
         let counts: Counts
     }
 
+    // Two processes may check Mail at once. Keep the previous host key
+    // for upgrades. A late extension response cannot overwrite the host.
+    private static let hostCache = "latest"
+    private static let widgetCache = "latest.widget"
+
     private static func account() throws -> Connection? {
         try SharedVault.read(Connection.self, "connection")
     }
 
-    static func hasConnection() throws -> Bool { try account() != nil }
-    static func flaggedEnabled() -> Bool { (try? account())?.countFlagged == true }
+    struct Inspection {
+        let snapshot: MailSnapshot
+        let saved: Result<Bool, Error>
+        let countFlagged: Bool
+    }
+
+    /// A single Keychain result supplies both controls and their readings.
+    /// A locked account must never be mistaken for one that needs setup.
+    static func inspect() -> Inspection {
+        let saved = Result { try account() }
+        let connection = try? saved.get()
+        let reading = MailSnapshot(mail: connection.flatMap(latest), reminder: try? readReminder())
+        return Inspection(snapshot: reading, saved: saved.map { $0 != nil },
+                          countFlagged: connection?.countFlagged == true)
+    }
+
+    private static func discardCaches() throws {
+        // Attempt both removals even when a Keychain operation fails.
+        let host = Result { try SharedVault.remove(hostCache) }
+        try SharedVault.remove(widgetCache)
+        try host.get()
+    }
 
     static func setFlaggedEnabled(_ enabled: Bool) throws {
         guard let current = try account() else { throw MailFailure(message: "Check JMAP token") }
@@ -142,46 +167,47 @@ enum RelayBridge {
         let base = Counts(inbox: counts.inbox, drafts: counts.drafts, unread: counts.unread, asOf: counts.asOf)
         let updated = Connection(revision: UUID(), token: current.token, initial: base, countFlagged: enabled)
         try SharedVault.write(updated, "connection")
-        try? SharedVault.remove("latest")
+        try? discardCaches()
     }
 
     private static func latest(_ account: Connection) -> Counts? {
-        guard let item = try? SharedVault.read(CachedMail.self, "latest"),
-              item.revision == account.revision else { return account.initial.replacing(nil) }
-        return item.counts.replacing(account.initial)
+        let now = Date()
+        var chosen = account.initial.replacing(nil, now: now)
+        for key in [hostCache, widgetCache] {
+            guard let item = try? SharedVault.read(CachedMail.self, key),
+                  item.revision == account.revision else { continue }
+            chosen = item.counts.replacing(chosen, now: now)
+        }
+        return chosen
     }
 
-    static func connect(token: String) async throws -> MailSnapshot {
+    static func connect(token: String) async throws {
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let counts = try await Fastmail.fetch(token: token)
         try Task.checkCancellation()
         let next = Connection(revision: UUID(), token: token, initial: counts, countFlagged: false)
         try SharedVault.write(next, "connection")
-        try? SharedVault.remove("latest")
-        return snapshot()
+        try? discardCaches()
     }
 
     static func disconnect() throws {
         try SharedVault.remove("connection")
-        try SharedVault.remove("latest")
+        try discardCaches()
     }
 
-    static func refresh() async throws -> MailSnapshot {
-        guard let start = try account() else { return snapshot() }
+    static func refresh(widget: Bool = false) async throws {
+        guard let start = try account() else { return }
         let fresh = try await Fastmail.fetch(token: start.token, includeFlagged: start.countFlagged == true)
         try Task.checkCancellation()
         if let active = try account(), active.revision == start.revision,
            fresh.replacing(latest(active)) == fresh {
-            try SharedVault.write(CachedMail(revision: active.revision, counts: fresh), "latest")
+            try SharedVault.write(CachedMail(revision: active.revision, counts: fresh),
+                                  widget ? widgetCache : hostCache)
         }
-        return snapshot()
     }
 
     static func snapshot() -> MailSnapshot {
-        let mail = (try? account()).flatMap { latest($0) }
-        // A locked Keychain or an unavailable reminder source must not hide
-        // valid readings from the other source.
-        return MailSnapshot(mail: mail, reminder: try? readReminder())
+        inspect().snapshot
     }
 
     private static func validate(_ summary: ReminderSummary?) -> ReminderSummary? {

@@ -9,7 +9,6 @@ struct ArchiveView: View {
     @ObservedObject var controller: ArchiveController
     @Environment(\.scenePhase) private var phase
     @State private var token = ""
-    @State private var replacing = false
     @State private var starting = false
     @State private var disconnecting = false
     @State private var reviewing: ArchiveEvent?
@@ -22,26 +21,32 @@ struct ArchiveView: View {
                 Text("Standalone session · Quitting clears the archive token and stops copying. Select the last stop time when restarting to catch up. Existing mail and deduplication records remain.")
                     .font(.callout).foregroundStyle(.secondary)
                 #endif
+                if let warning = controller.safetyNotice {
+                    Label(warning, systemImage: "exclamationmark.triangle").font(.callout)
+                    Button(controller.settingsUnavailable ? "Retry saved settings" : "Save pause again") {
+                        controller.retrySettings()
+                    }.disabled(controller.busy)
+                }
                 if let note = controller.note {
                     Text(note).foregroundStyle(.orange).font(.callout)
                 }
                 if controller.enabled { live }
-                if controller.inputs[.message] != nil && controller.username != nil { contactNames }
-                sources
-                if !controller.enabled {
+                if controller.inputs[.message] != nil && controller.username != nil && !controller.replacing { contactNames }
+                if !controller.settingsUnavailable { sources }
+                if !controller.enabled && !controller.settingsUnavailable {
                     preview
                     Divider()
                     destination
                     Button("Start archiving…") { starting = true }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!controller.ready || replacing)
+                        .disabled(!controller.ready)
                 }
                 Divider()
                 #if !INBOXRELAY_STANDALONE
                 if controller.username != nil {
                     Toggle("Share archive status with iPhone", isOn: Binding(
                         get: { controller.sharingStatus }, set: { controller.changeStatusSharing($0) }))
-                        .disabled(controller.busy || replacing)
+                        .disabled(controller.busy || controller.replacing)
                     Text("Only the last check time and status go to iCloud. Turn this off to remove the shared status.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -65,7 +70,7 @@ struct ArchiveView: View {
         }
         .alert("Disconnect this archive?", isPresented: $disconnecting) {
             Button("Cancel", role: .cancel) {}
-            Button("Disconnect", role: .destructive) { controller.disconnect(); token = ""; replacing = false }
+            Button("Disconnect", role: .destructive) { controller.disconnect(); token = "" }
         } message: {
             Text("Remove the local writer token and selections. Existing mail and local deduplication records remain.")
         }
@@ -89,6 +94,9 @@ struct ArchiveView: View {
                 Text("Archive to Fastmail").font(.title.bold())
                 if controller.enabled {
                     Label("Running on this Mac", systemImage: "desktopcomputer").foregroundStyle(.secondary)
+                } else if controller.safetyNotice != nil {
+                    Label("Stopped on this Mac · Check settings", systemImage: "pause.circle")
+                        .foregroundStyle(.orange)
                 } else {
                     Text("Off · No mail will be imported").foregroundStyle(.secondary)
                 }
@@ -113,6 +121,12 @@ struct ArchiveView: View {
                 }
                 Text("All runs for this account. Confirmed includes past deliveries, even if later deleted. Unscanned history is excluded.")
                     .font(.caption).foregroundStyle(.secondary)
+                ForEach(ArchiveKind.allCases, id: \.self) { kind in
+                    if controller.inputs[kind] == nil, let pending = result.pendingBySource[kind] {
+                        Text("\(kind.name) is no longer selected · \(pending.queued) queued · \(pending.uncertain) to review")
+                            .font(.callout).foregroundStyle(.orange).privacySensitive()
+                    }
+                }
                 if !result.review.isEmpty {
                     DisclosureGroup("Check unconfirmed copies") {
                         ForEach(result.review, id: \.self) { event in
@@ -303,7 +317,7 @@ struct ArchiveView: View {
                 Label("Preview complete. Compare these counts with your devices.", systemImage: "checkmark.circle")
                     .font(.callout)
             }
-        }.disabled(controller.busy || controller.inputs.isEmpty)
+        }.disabled(controller.busy || controller.inputs.isEmpty || controller.replacing)
     }
 
     private var destination: some View {
@@ -313,14 +327,17 @@ struct ArchiveView: View {
                 .font(.callout).foregroundStyle(.secondary)
             if let name = controller.username {
                 Text(name).privacySensitive().fontWeight(.medium)
-                if !replacing {
+                if !controller.replacing {
                     HStack {
-                        Button("Replace token") { replacing = true }
+                        Button("Replace token") { controller.replaceToken(true) }
                         Button("Disconnect…", role: .destructive) { disconnecting = true }
                     }
+                } else {
+                    Text("The saved account remains paused. Verify the new token or cancel, then preview again before starting.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            if controller.username == nil || replacing {
+            if controller.username == nil || controller.replacing {
                 #if INBOXRELAY_STANDALONE
                 Text("Use a separate JMAP token with read/write Email access for this session.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -333,9 +350,8 @@ struct ArchiveView: View {
                     Button("Connect") {
                         controller.connect(token)
                         token = ""
-                        replacing = false
-                    }.disabled(token.isEmpty)
-                    if replacing { Button("Cancel") { token = ""; replacing = false } }
+                    }.disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if controller.replacing { Button("Cancel") { token = ""; controller.replaceToken(false) } }
                     Spacer()
                     Link("Fastmail API settings", destination: URL(string: "https://app.fastmail.com/settings/security")!)
                 }

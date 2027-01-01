@@ -5,8 +5,9 @@ import SwiftUI
 // refresh logic entirely offline. No Keychain access or transport is linked.
 @MainActor
 enum RelayBridge {
+    nonisolated static let kind = "fixture"
     static var attempts = 0
-    static func refresh() async throws -> MailSnapshot {
+    static func refresh(widget: Bool) async throws {
         attempts += 1
         throw URLError(.notConnectedToInternet)
     }
