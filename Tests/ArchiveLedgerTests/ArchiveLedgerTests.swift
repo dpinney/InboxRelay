@@ -1,4 +1,5 @@
 import ArchiveLedger
+import CSQLite
 import Foundation
 import XCTest
 
@@ -12,6 +13,109 @@ final class ArchiveLedgerTests: XCTestCase {
     private func claim(_ ledger: ArchiveLedger) async throws -> ArchiveLedger.Attempt {
         let next = try await ledger.claimNext()
         return try XCTUnwrap(next)
+    }
+
+    @discardableResult
+    private func fixture(_ directory: URL, _ sql: String) throws -> Int32 {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("archive-ledger.sqlite3")
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open(file.path, &db) == SQLITE_OK,
+              sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        return sqlite3_changes(db)
+    }
+
+    func testExistingTruncatedOrMissingTableCannotBecomeAFreshLedger() async throws {
+        for truncate in [true, false] {
+            let directory = temporaryDirectory()
+            let ledger = try ArchiveLedger(directory: directory)
+            try await ledger.enqueue(ArchiveEvent(source: .call, id: UUID()))
+            await ledger.close()
+            let file = directory.appendingPathComponent("archive-ledger.sqlite3")
+            if truncate { try Data().write(to: file) }
+            else { try fixture(directory, "DROP TABLE events") }
+            let before = try Data(contentsOf: file)
+            XCTAssertThrowsError(try ArchiveLedger(directory: directory)) { error in
+                XCTAssertEqual(error as? ArchiveLedger.Failure, .corruptRecord)
+            }
+            XCTAssertThrowsError(try ArchiveLedger.recentConfirmed(in: directory, for: [.call]))
+            XCTAssertEqual(try Data(contentsOf: file), before)
+        }
+    }
+
+    func testLegacyUpgradePreservesEveryStageAcrossAFullPage() async throws {
+        let directory = temporaryDirectory()
+        let page = (0..<128).map { _ in ArchiveEvent(source: .message, id: UUID()) }
+        let rows = page.enumerated().map { offset, event in
+            let stage = [0: "queued", 63: "writing", 127: "reconcile"][offset] ?? "archived"
+            let ticket = stage == "writing" || stage == "reconcile" ? "'\(UUID().uuidString)'" : "NULL"
+            return "('message','\(event.id.uuidString)','\(stage)',\(ticket))"
+        }
+        try fixture(directory, """
+            CREATE TABLE events(position INTEGER PRIMARY KEY, kind TEXT NOT NULL,
+              event_id TEXT NOT NULL, stage TEXT NOT NULL, ticket TEXT, UNIQUE(kind,event_id));
+            CREATE INDEX work_queue ON events(stage,position);
+            INSERT INTO events(kind,event_id,stage,ticket) VALUES \(rows.joined(separator: ","));
+            """)
+        for _ in 0..<2 {
+            let ledger = try ArchiveLedger(directory: directory)
+            let confirmed = try await ledger.confirmed(in: page + [page[1], page[127]])
+            let held = try await ledger.awaitingReconciliation()
+            let queued = try await ledger.prepare(page[0])
+            XCTAssertEqual(confirmed, Set(page).subtracting([page[0], page[63], page[127]]))
+            XCTAssertEqual(held.map(\.event), [page[63], page[127]])
+            XCTAssertTrue(queued)
+            await ledger.close()
+        }
+    }
+
+    func testInvalidIDsCannotRequeueAnArchivedOrUnacknowledgedCopy() async throws {
+        let id = try XCTUnwrap(UUID(uuidString: "ABCDEF00-ABCD-4030-8000-000000000000"))
+        for value in ["lower(event_id)", "event_id || char(0) || 'suffix'", "replace(event_id,'A','G')",
+                      "CAST(event_id AS BLOB)", "replace(event_id,'-','0')"] {
+            let directory = temporaryDirectory()
+            let ledger = try ArchiveLedger(directory: directory)
+            for source in [ArchiveEvent.Source.message, .call] {
+                let event = ArchiveEvent(source: source, id: id)
+                try await ledger.enqueue(event)
+                let attempt = try await ledger.claim(event)
+                try await ledger.finish(attempt, source == .message ? .confirmed : .ambiguous)
+            }
+            await ledger.close()
+            try fixture(directory, "UPDATE events SET event_id=\(value)")
+            XCTAssertThrowsError(try ArchiveLedger.recentConfirmed(in: directory, for: [.message]), value)
+            XCTAssertThrowsError(try ArchiveLedger(directory: directory), value) { error in
+                XCTAssertEqual(error as? ArchiveLedger.Failure, .corruptRecord)
+            }
+        }
+    }
+
+    func testMalformedStageSourceOrTicketRejectsRecoveryBeforeChangingAnyClaims() async throws {
+        for change in ["stage='unknown'", "stage='archived'", "kind='call' || char(0)", "ticket=NULL",
+                       "ticket='abcdef00-abcd-4030-8000-000000000000'", "ticket=ticket || char(0)"] {
+            let directory = temporaryDirectory()
+            let ledger = try ArchiveLedger(directory: directory)
+            let event = ArchiveEvent(source: .call, id: UUID())
+            try await ledger.enqueue(event)
+            let interrupted = try await ledger.claim(event)
+            await ledger.close()
+            try fixture(directory, """
+                PRAGMA ignore_check_constraints=ON;
+                INSERT INTO events(kind,event_id,stage,ticket)
+                    VALUES('call','\(UUID().uuidString)','reconcile','\(UUID().uuidString)');
+                UPDATE events SET \(change) WHERE stage='reconcile';
+                """)
+            XCTAssertThrowsError(try ArchiveLedger(directory: directory), change) { error in
+                XCTAssertEqual(error as? ArchiveLedger.Failure, .corruptRecord)
+            }
+            let removed = try fixture(directory, "DELETE FROM events WHERE stage<>'writing'")
+            XCTAssertEqual(removed, 1)
+            let repaired = try ArchiveLedger(directory: directory)
+            let recovered = try await repaired.awaitingReconciliation()
+            XCTAssertEqual(recovered, [interrupted])
+            await repaired.close()
+        }
     }
 
     func testPageSkipsOnlyConfirmedEventsAndNeverEnqueuesAnything() async throws {

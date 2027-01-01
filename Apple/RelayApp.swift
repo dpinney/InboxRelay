@@ -487,7 +487,12 @@ private struct RelayHome: View {
             } else {
                 connectionDetails
             }
-            if let message = state.settingsIssue { warning(message) }
+            if let message = state.settingsIssue {
+                warning(message)
+                if state.setup.access == .absent {
+                    Button("Retry clearing cached counts") { state.disconnect() }.disabled(state.busy)
+                }
+            }
         }
         .font(.subheadline)
     }

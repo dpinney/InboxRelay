@@ -187,51 +187,102 @@ private final class LedgerStore {
     // the SQL programs during a rescan, never their bindings or results.
     private var lookups: [String: OpaquePointer] = [:]
 
+    // The original schema accepts arbitrary text IDs. A lowercased UUID
+    // decodes successfully but misses the binary key on the next scan,
+    // potentially resubmitting a held or user-deleted copy. Build an empty
+    // partial index on upgrade so checking for bad rows on later opens
+    // doesn't scan the whole archive. Never normalize or discard a bad key.
+    private static let malformed = {
+        let pattern = [8, 4, 4, 4, 12].map {
+            String(repeating: "[0-9A-F]", count: $0)
+        }.joined(separator: "-")
+        func invalidID(_ column: String) -> String {
+            // GLOB stops at NUL. Check the full byte count independently.
+            """
+            (typeof(\(column)) <> 'text' OR length(CAST(\(column) AS BLOB)) <> 36
+             OR \(column) NOT GLOB '\(pattern)')
+            """
+        }
+        return """
+            typeof(kind) <> 'text' OR kind NOT IN ('message','call','voicemail')
+            OR typeof(stage) <> 'text' OR stage NOT IN ('queued','writing','reconcile','archived')
+            OR \(invalidID("event_id"))
+            OR ((stage IN ('writing','reconcile')) <> (ticket IS NOT NULL))
+            OR (ticket IS NOT NULL AND \(invalidID("ticket")))
+            """
+    }()
+
+    private static func isNew(_ path: String) throws -> Bool {
+        var info = stat()
+        if lstat(path, &info) == 0 { return false }
+        guard errno == ENOENT else { throw Failure.invalidDirectory }
+        return true
+    }
+
     init(path: String, inspectOnly: Bool = false) throws {
         var db: OpaquePointer?
-        let mode = inspectOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
-        let flags = mode | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
+        let create = try !inspectOnly && Self.isNew(path)
+        let mode = inspectOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE
+        let flags = mode | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW | (create ? SQLITE_OPEN_CREATE : 0)
         let status = sqlite3_open_v2(path, &db, flags, nil)
         guard status == SQLITE_OK, let db else {
             sqlite3_close_v2(db)
             throw Failure.sqlite(status)
         }
-        if inspectOnly {
-            let result = sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;", nil, nil, nil)
-            guard result == SQLITE_OK, sqlite3_db_readonly(db, "main") == 1 else {
-                sqlite3_close_v2(db)
-                throw Failure.invalidDirectory
-            }
-            connection = db
-            return
-        }
-        // Hold the exclusive lock between commits. A second process must fail
-        // before crash recovery can touch another worker's pending write.
-        let schema = """
-            PRAGMA locking_mode=EXCLUSIVE;
-            PRAGMA journal_mode=DELETE;
-            PRAGMA synchronous=FULL;
-            BEGIN EXCLUSIVE;
-            CREATE TABLE IF NOT EXISTS events(
-                position INTEGER PRIMARY KEY,
-                kind TEXT NOT NULL CHECK(kind IN ('message','call','voicemail')),
-                event_id TEXT NOT NULL,
-                stage TEXT NOT NULL CHECK(stage IN ('queued','writing','reconcile','archived')),
-                ticket TEXT,
-                UNIQUE(kind, event_id),
-                CHECK((stage IN ('writing','reconcile')) = (ticket IS NOT NULL))
-            );
-            CREATE INDEX IF NOT EXISTS work_queue ON events(stage, position);
-            UPDATE events SET stage='reconcile' WHERE stage='writing';
-            COMMIT;
-            """
-        let setup = sqlite3_exec(db, schema, nil, nil, nil)
-        guard setup == SQLITE_OK else {
-            sqlite3_close_v2(db)
-            if setup == SQLITE_BUSY || setup == SQLITE_LOCKED { throw Failure.writerBusy }
-            throw Failure.sqlite(setup)
-        }
         connection = db
+        do {
+            if inspectOnly {
+                guard sqlite3_db_readonly(db, "main") == 1 else { throw Failure.invalidDirectory }
+                try script("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")
+            } else {
+                // Hold the exclusive lock between commits. A second process
+                // must fail before recovery touches another worker's claim.
+                try script("""
+                    PRAGMA trusted_schema=OFF;
+                    PRAGMA locking_mode=EXCLUSIVE;
+                    PRAGMA journal_mode=DELETE;
+                    PRAGMA synchronous=FULL;
+                    BEGIN EXCLUSIVE;
+                    """)
+            }
+            if create {
+                try script("""
+                    CREATE TABLE IF NOT EXISTS events(
+                        position INTEGER PRIMARY KEY,
+                        kind TEXT NOT NULL CHECK(kind IN ('message','call','voicemail')),
+                        event_id TEXT NOT NULL,
+                        stage TEXT NOT NULL CHECK(stage IN ('queued','writing','reconcile','archived')),
+                        ticket TEXT,
+                        UNIQUE(kind, event_id),
+                        CHECK((stage IN ('writing','reconcile')) = (ticket IS NOT NULL))
+                    );
+                    """)
+            }
+            // SQLite treats a zero-byte file as an empty database. Only
+            // initialize a genuinely new path, never replace a lost queue.
+            let table = try query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='events'") { _ in true }
+            guard !table.isEmpty else { throw Failure.corruptRecord }
+            if inspectOnly { return }
+            try script("""
+                CREATE INDEX IF NOT EXISTS work_queue ON events(stage, position);
+                CREATE INDEX IF NOT EXISTS invalid_events_v1 ON events(position) WHERE \(Self.malformed);
+                """)
+            let invalid = try query("""
+                SELECT 1 FROM events INDEXED BY invalid_events_v1 WHERE \(Self.malformed) LIMIT 1
+                """) { _ in true }
+            guard invalid.isEmpty else { throw Failure.corruptRecord }
+            try script("UPDATE events SET stage='reconcile' WHERE stage='writing'; COMMIT;")
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    private func script(_ sql: String) throws {
+        guard let connection else { throw Failure.closed }
+        let result = sqlite3_exec(connection, sql, nil, nil, nil)
+        if result == SQLITE_BUSY || result == SQLITE_LOCKED { throw Failure.writerBusy }
+        guard result == SQLITE_OK else { throw Failure.sqlite(result) }
     }
 
     deinit { close() }
@@ -292,8 +343,11 @@ private final class LedgerStore {
     func stage(of event: ArchiveEvent) throws -> String? {
         try query("SELECT stage FROM events WHERE kind=? AND event_id=?",
                   [event.source.rawValue, event.id.uuidString], reuse: true) { row in
-            guard let text = sqlite3_column_text(row, 0) else { throw Failure.corruptRecord }
-            return String(cString: text)
+            let stage = try text(row, 0)
+            switch stage {
+            case "archived", "queued", "writing", "reconcile": return stage
+            default: throw Failure.corruptRecord
+            }
         }.first
     }
 
@@ -319,9 +373,7 @@ private final class LedgerStore {
                    count(CASE WHEN stage IN ('writing','reconcile') THEN 1 END)
             FROM events WHERE stage IN ('queued','writing','reconcile') GROUP BY kind
             """) { row in
-            guard let raw = sqlite3_column_text(row, 0),
-                  let source = ArchiveEvent.Source(rawValue: String(cString: raw))
-            else { throw Failure.corruptRecord }
+            guard let source = ArchiveEvent.Source(rawValue: try text(row, 0)) else { throw Failure.corruptRecord }
             return (source, ArchiveLedger.Pending(queued: Int(sqlite3_column_int64(row, 1)),
                                                  uncertain: Int(sqlite3_column_int64(row, 2))))
         }
@@ -342,17 +394,28 @@ private final class LedgerStore {
 
     func interrupted() throws -> [ArchiveLedger.Attempt] {
         try query("SELECT kind,event_id,ticket FROM events WHERE stage='reconcile' ORDER BY position") { row in
-            guard let text = sqlite3_column_text(row, 2), let ticket = UUID(uuidString: String(cString: text))
-            else { throw Failure.corruptRecord }
-            return ArchiveLedger.Attempt(event: try event(row), ticket: ticket)
+            try ArchiveLedger.Attempt(event: event(row), ticket: identifier(row, 2))
         }
     }
 
+    // A diagnostic reader can open a pre-upgrade ledger directly. Check
+    // values at the decoding boundary even when no migration has run.
+    private func text(_ row: OpaquePointer, _ column: Int32) throws -> String {
+        guard sqlite3_column_type(row, column) == SQLITE_TEXT,
+              let bytes = sqlite3_column_text(row, column) else { throw Failure.corruptRecord }
+        let size = sqlite3_column_bytes(row, column)
+        guard (1...36).contains(size), memchr(bytes, 0, Int(size)) == nil else { throw Failure.corruptRecord }
+        return String(cString: bytes)
+    }
+
+    private func identifier(_ row: OpaquePointer, _ column: Int32) throws -> UUID {
+        let value = try text(row, column)
+        guard let id = UUID(uuidString: value), id.uuidString == value else { throw Failure.corruptRecord }
+        return id
+    }
+
     private func event(_ row: OpaquePointer) throws -> ArchiveEvent {
-        guard let kind = sqlite3_column_text(row, 0), let value = sqlite3_column_text(row, 1),
-              let source = ArchiveEvent.Source(rawValue: String(cString: kind)),
-              let id = UUID(uuidString: String(cString: value))
-        else { throw Failure.corruptRecord }
-        return ArchiveEvent(source: source, id: id)
+        guard let source = ArchiveEvent.Source(rawValue: try text(row, 0)) else { throw Failure.corruptRecord }
+        return ArchiveEvent(source: source, id: try identifier(row, 1))
     }
 }

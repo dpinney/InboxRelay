@@ -12,39 +12,52 @@ struct ReminderCountIntent: AppIntent {
     func perform() async throws -> some IntentResult { .result() }
 }
 
-/// Several widget sizes can ask for timelines together. Share only the running
-/// work and its success flag. Always re-read the current account after waiting.
+/// Share work across widget sizes for one connection and settings revision.
+/// Keep only opaque revisions, times and outcomes here, never mail or tokens.
 actor MailWidgetRequests {
     static let shared = MailWidgetRequests()
-    private var running: Task<Bool, Never>?
-    private var lastResult: (start: Date, end: Date, succeeded: Bool)?
 
-    func refresh(manual: Bool, cachedDate: Date? = nil) async -> Bool {
-        guard !Task.isCancelled else { return true }
-        if let running { return await running.value }
+    enum Outcome: Sendable, Equatable {
+        case skipped, updated
+        case failed(revision: UUID, priorDate: Date?)
+
+        // The host can replace the account, change Flagged, disconnect or
+        // save a newer reading while the widget is waiting for Fastmail.
+        func showsFailure(revision: UUID?, mailDate: Date?) -> Bool {
+            guard case let .failed(original, priorDate) = self, original == revision else { return false }
+            guard let mailDate else { return true }
+            return priorDate.map { mailDate <= $0 } ?? false
+        }
+    }
+
+    private var running: [UUID: Task<Outcome, Never>] = [:]
+    private var recent: [UUID: (end: Date, outcome: Outcome)] = [:]
+
+    func refresh(manual: Bool, revision: UUID?, cachedDate: Date?) async -> Outcome {
+        guard let revision, !Task.isCancelled else { return .skipped }
+        if let task = running[revision] { return await task.value }
         let now = Date()
-        // WidgetKit reloads the timeline after a button press, including on
-        // failure. A newer cache from the app supersedes an earlier failure.
-        if let lastResult, (0..<(manual ? 5.0 : 45.0)).contains(now.timeIntervalSince(lastResult.end)) {
-            if let cachedDate, cachedDate > lastResult.start { return true }
-            return lastResult.succeeded
+        // WidgetKit reloads after a button press, including on failure.
+        recent = recent.filter { (0..<45).contains(now.timeIntervalSince($0.value.end)) }
+        if let last = recent[revision], !manual || now.timeIntervalSince(last.end) < 5 {
+            return last.outcome
         }
         if !manual, let cachedDate, (-60..<45).contains(now.timeIntervalSince(cachedDate)) {
-            return true
+            return .skipped
         }
-        let task = Task<Bool, Never> {
+        let task = Task<Outcome, Never> {
             do {
-                try await RelayBridge.refresh(widget: true)
-                return true
+                try await RelayBridge.refresh(widget: true, expectedRevision: revision)
+                return .updated
             } catch {
-                return false
+                return .failed(revision: revision, priorDate: cachedDate)
             }
         }
-        running = task
-        let succeeded = await task.value
-        running = nil
-        lastResult = (now, Date(), succeeded)
-        return succeeded
+        running[revision] = task
+        let outcome = await task.value
+        running[revision] = nil
+        recent[revision] = (Date(), outcome)
+        return outcome
     }
 }
 
@@ -54,7 +67,10 @@ struct RefreshMailCountsIntent: AppIntent {
     static var openAppWhenRun: Bool { false }
 
     func perform() async throws -> some IntentResult {
-        if await MailWidgetRequests.shared.refresh(manual: true) {
+        let prior = RelayBridge.inspect()
+        let outcome = await MailWidgetRequests.shared.refresh(
+            manual: true, revision: prior.revision, cachedDate: prior.snapshot.mailDate)
+        if outcome == .updated {
             WidgetCenter.shared.reloadTimelines(ofKind: RelayBridge.kind)
         }
         return .result()

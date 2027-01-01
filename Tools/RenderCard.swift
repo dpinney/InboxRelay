@@ -6,16 +6,20 @@ import SwiftUI
 @MainActor
 enum RelayBridge {
     nonisolated static let kind = "fixture"
-    static var attempts = 0
-    static func refresh(widget: Bool) async throws {
-        attempts += 1
+    nonisolated static func inspect() -> (revision: UUID?, snapshot: MailSnapshot) {
+        (nil, MailSnapshot(mail: nil, reminder: nil))
+    }
+
+    static var attempts: [UUID?] = []
+    static func refresh(widget: Bool, expectedRevision: UUID?) async throws {
+        attempts.append(expectedRevision)
         throw URLError(.notConnectedToInternet)
     }
 }
 
 @main
 struct RenderCard {
-    enum CheckFailure: Error { case layout, unexpectedFetch, duplicateRequest }
+    enum CheckFailure: Error { case layout, unexpectedFetch, duplicateRequest, staleFailure }
 
     @MainActor static func main() async throws {
         _ = NSApplication.shared
@@ -65,15 +69,26 @@ struct RenderCard {
                   counter.route == counts[counter] else { throw CheckFailure.layout }
         }
         let requests = MailWidgetRequests.shared
-        let recent = await requests.refresh(manual: false, cachedDate: Date())
-        guard recent, RelayBridge.attempts == 0 else { throw CheckFailure.unexpectedFetch }
+        let first = UUID(), next = UUID(), sample = Date()
+        let recent = await requests.refresh(manual: false, revision: first, cachedDate: sample)
+        guard recent == .skipped, RelayBridge.attempts.isEmpty else { throw CheckFailure.unexpectedFetch }
         // One failed button press should not cause the ensuing automatic
         // reload, or taps from other sizes, to repeat the offline request.
-        let pressed = await requests.refresh(manual: true, cachedDate: Date())
-        let reloaded = await requests.refresh(manual: false)
-        let tappedAgain = await requests.refresh(manual: true)
-        guard !pressed, !reloaded, !tappedAgain, RelayBridge.attempts == 1
+        let pressed = await requests.refresh(manual: true, revision: first, cachedDate: sample)
+        let reloaded = await requests.refresh(manual: false, revision: first, cachedDate: sample)
+        let tappedAgain = await requests.refresh(manual: true, revision: first, cachedDate: sample)
+        guard pressed.showsFailure(revision: first, mailDate: sample),
+              pressed == reloaded, pressed == tappedAgain, RelayBridge.attempts == [first]
         else { throw CheckFailure.duplicateRequest }
+        // A newer host reading or different connection supersedes the error.
+        guard !pressed.showsFailure(revision: first, mailDate: sample.addingTimeInterval(1)),
+              !pressed.showsFailure(revision: next, mailDate: sample),
+              !pressed.showsFailure(revision: nil, mailDate: nil) else { throw CheckFailure.staleFailure }
+        let disconnected = await requests.refresh(manual: true, revision: nil, cachedDate: nil)
+        let replacement = await requests.refresh(manual: true, revision: next, cachedDate: nil)
+        guard disconnected == .skipped, replacement.showsFailure(revision: next, mailDate: nil),
+              !replacement.showsFailure(revision: next, mailDate: sample),
+              RelayBridge.attempts == [first, next] else { throw CheckFailure.staleFailure }
     }
 
     @MainActor static func render<Content: View>(_ content: Content, name: String, height: Int) throws {

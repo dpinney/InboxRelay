@@ -1,6 +1,6 @@
 // Link only against the standalone, memory-only vault. This test never uses
 // real credentials, Keychain, iCloud or a network client.
-#if !INBOXRELAY_STANDALONE
+#if !INBOXRELAY_STANDALONE || !INBOXRELAY_VAULT_TESTS
 #error("Bridge checks require an in-memory vault")
 #endif
 
@@ -80,6 +80,7 @@ struct CheckBridge {
     static func main() async throws {
         let old = PreviousConnection(revision: UUID(), token: "19",
             initial: Counts(inbox: 18, drafts: 1, unread: 0, asOf: Date().addingTimeInterval(-60)))
+        let widget = "readings.widget." + old.revision.uuidString
         try SharedVault.write(old, "connection")
         try require(try RelayBridge.inspect().saved.get(), "lost saved connection")
         try require(RelayBridge.snapshot().inbox == 18 && !RelayBridge.inspect().countFlagged, "old preferences")
@@ -91,12 +92,12 @@ struct CheckBridge {
             try SharedVault.write(Cache(revision: revision ?? old.revision, counts: sample), name)
         }
         try seed("latest", 25, 5)
-        try seed("latest.widget", 24, 10)
+        try seed(widget, 24, 10)
         try require(RelayBridge.snapshot().inbox == 25, "late widget replaced host count")
-        try seed("latest.widget", 26, 2)
+        try seed(widget, 26, 2)
         try seed("latest", 23, 25)
         try require(RelayBridge.snapshot().inbox == 26, "late host replaced widget count")
-        try seed("latest.widget", 99, 1, revision: UUID())
+        try seed(widget, 99, 1, revision: UUID())
         try require(RelayBridge.snapshot().inbox == 23, "foreign revision")
         try await RelayBridge.refresh()
         try require(RelayBridge.snapshot().inbox == 19, "cache update")
@@ -121,9 +122,45 @@ struct CheckBridge {
         try require(cleared.inbox == nil && cleared.flagged == nil, "old refresh restored connection")
         try require(cleared.reminderCount == 7, "disconnect dropped independent reminders")
         try require(try !RelayBridge.inspect().saved.get(), "credential survived disconnect")
-        for name in ["latest", "latest.widget"] {
+        for name in ["latest", widget, "readings.host." + old.revision.uuidString] {
             try require(try SharedVault.read(Cache.self, name) == nil, "cache survived disconnect")
         }
+        try await RelayBridge.connect(token: "42")
+        SharedVault.beforeReading = {
+            SharedVault.beforeReading = nil
+            try RelayBridge.disconnect()
+        }
+        let interrupted = RelayBridge.inspect()
+        try require(try !interrupted.saved.get() && interrupted.revision == nil &&
+                    interrupted.snapshot.inbox == nil && interrupted.snapshot.reminderCount == 7,
+                    "published a disconnected reading")
+
+        try await RelayBridge.connect(token: "43")
+        try RelayBridge.setFlaggedEnabled(true)
+        let pending = RelayBridge.inspect().revision!
+        SharedVault.beforeSaving = {
+            SharedVault.beforeSaving = nil
+            try RelayBridge.disconnect()
+        }
+        try await RelayBridge.refresh(widget: true, expectedRevision: pending)
+        try require(try SharedVault.read(Cache.self, "readings.widget." + pending.uuidString) == nil,
+                    "late write outlived disconnect")
+        try await RelayBridge.connect(token: "46")
+        try RelayBridge.setFlaggedEnabled(true)
+        try await RelayBridge.refresh(widget: true, expectedRevision: pending)
+        try require(RelayBridge.snapshot().flagged == nil, "old widget fetched new account")
+        try await RelayBridge.refresh(widget: true)
+        try require(RelayBridge.snapshot().flagged == 11, "new widget did not refresh")
+
+        // A new preference revision must also win during cache inspection.
+        SharedVault.beforeReading = {
+            SharedVault.beforeReading = nil
+            try RelayBridge.setFlaggedEnabled(false)
+        }
+        let switched = RelayBridge.inspect()
+        try require(switched.snapshot.inbox == 46 && switched.snapshot.flagged == nil && !switched.countFlagged,
+                    "old preference won during inspection")
+        try RelayBridge.disconnect()
         print("Bridge checks passed for upgrade, opt-in, replacement, delayed responses and disconnect.")
     }
 }

@@ -316,6 +316,10 @@ final class ArchiveController: ObservableObject {
             catch where Task.isCancelled {}
             catch let error as FastmailArchive.Failure { note = error.localizedDescription }
             catch ArchiveWorker.Failure.wrongAccount { note = "Fastmail account changed. Pause and reconnect." }
+            catch ArchiveWorker.Failure.missingReview { note = "This attempt changed. Use Check now and review any remaining copies again." }
+            catch ArchiveLedger.Failure.corruptRecord {
+                note = "The local archive ledger is damaged. Pause archiving and keep the ledger for recovery. Deleting it can create duplicate copies."
+            }
             catch let error as MailFailure { note = error.localizedDescription }
             catch { note = "Check the archive folder and make sure only one Mac copy is running." }
         }
@@ -507,11 +511,11 @@ final class ArchiveController: ObservableObject {
         verification = nil
     }
 
-    func retry(_ event: ArchiveEvent) {
-        guard let writer, writer.enabled, !busy, report?.review.contains(event) == true else { return }
+    func retry(_ attempt: ArchiveLedger.Attempt) {
+        guard let writer, writer.enabled, !busy, report?.review.contains(attempt) == true else { return }
         perform { [self] in
             try Task.checkCancellation()
-            try await ArchiveWorker.retryAfterReview(event, root: Self.root, account: writer.account)
+            try await ArchiveWorker.retryAfterReview(attempt, root: Self.root, account: writer.account)
             try Task.checkCancellation()
             schedule = ArchiveScanPolicy()
             note = "Queued for the next check. The original must still be available."

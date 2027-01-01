@@ -118,12 +118,66 @@ extension ArchiveWorkerTests {
         XCTAssertEqual(before, 1)
         try await ArchiveWorker.retryAfterReview(lost, root: root, account: "account")
         // The user checked, but the original appears during the last preflight.
-        await destination.accept(lost)
+        await destination.accept(lost.event)
         let retried = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
         XCTAssertEqual(retried.matched, 1)
         XCTAssertTrue(retried.review.isEmpty)
         let after = await destination.attempts()
         XCTAssertEqual(after, 1)
+    }
+
+    func testStaleReviewCannotReleaseANewerAmbiguousAttemptForTheSameEvent() async throws {
+        let root = temporary(), destination = Destination()
+        let worker = one()
+        await destination.respond(.ambiguous)
+        let first = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        let prior = try XCTUnwrap(first.review.first)
+        try await ArchiveWorker.retryAfterReview(prior, root: root, account: "account")
+        let second = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        let current = try XCTUnwrap(second.review.first)
+        XCTAssertEqual(prior.event, current.event)
+        XCTAssertNotEqual(prior, current)
+
+        // A confirmation dialog from the first attempt is still open.
+        do {
+            try await ArchiveWorker.retryAfterReview(prior, root: root, account: "account")
+            XCTFail("A previous review cannot approve the second attempt")
+        } catch ArchiveWorker.Failure.missingReview {}
+        await destination.respond(.confirmed)
+        let held = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertEqual(held.review, [current])
+        XCTAssertEqual(held.totals?.uncertain, 1)
+        XCTAssertEqual(held.totals?.queued, 0)
+        let before = await destination.attempts()
+        XCTAssertEqual(before, 2)
+
+        try await ArchiveWorker.retryAfterReview(current, root: root, account: "account")
+        let recovered = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertTrue(recovered.review.isEmpty)
+        XCTAssertEqual(recovered.imported, 1)
+        XCTAssertEqual(recovered.totals?.archived, 1)
+    }
+
+    func testReviewCannotReopenACopyConfirmedByAnotherPass() async throws {
+        let root = temporary(), destination = Destination()
+        let worker = one()
+        await destination.respond(.ambiguous)
+        let first = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        let attempt = try XCTUnwrap(first.review.first)
+        await destination.accept(attempt.event)
+        let verified = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertEqual(verified.matched, 1)
+        XCTAssertTrue(verified.review.isEmpty)
+        do {
+            try await ArchiveWorker.retryAfterReview(attempt, root: root, account: "account")
+            XCTFail("Confirmed copies must stay confirmed")
+        } catch ArchiveWorker.Failure.missingReview {}
+        let replay = try await worker.run(plan, root: root, expectedAccount: "account", destination: destination)
+        XCTAssertEqual(replay.totals?.archived, 1)
+        XCTAssertEqual(replay.totals?.queued, 0)
+        XCTAssertEqual(replay.matched, 0)
+        let writes = await destination.attempts()
+        XCTAssertEqual(writes, 1)
     }
 
     func testOfflinePreflightAndRefusedUploadAreRetryable() async throws {

@@ -32,7 +32,9 @@ public struct ArchiveReport: Sendable {
     public internal(set) var destinationFailed = false
     public internal(set) var totals: ArchiveLedger.Totals?
     public internal(set) var pendingBySource: [ArchiveKind: ArchiveLedger.Pending] = [:]
-    public internal(set) var review: [ArchiveEvent] = []
+    /// Keep the ticket the user reviewed. Consecutive attempts have the
+    /// same Message-ID but require separate confirmations.
+    public internal(set) var review: [ArchiveLedger.Attempt] = []
     /// Exhausting the local pages doesn't imply every row was readable or
     /// every delivery succeeded. Report those two conditions separately.
     public var complete: Bool {
@@ -72,13 +74,19 @@ public struct ArchiveWorker: Sendable {
 
     /// Retry an ambiguous import only when the user has checked that exact
     /// Message-ID in Fastmail. Even then the next pass performs a fresh lookup.
-    public static func retryAfterReview(_ event: ArchiveEvent, root: URL, account: String) async throws {
+    public static func retryAfterReview(_ attempt: ArchiveLedger.Attempt, root: URL, account: String) async throws {
+        try Task.checkCancellation()
         let ledger = try ArchiveLedger(directory: directory(root: root, account: account))
         do {
-            let attempts = try await ledger.awaitingReconciliation()
-            guard let claim = attempts.first(where: { $0.event == event }) else { throw Failure.missingReview }
-            try await ledger.reconcile(claim, .confirmedAbsent)
+            // The ledger checks the held stage and this exact ticket in a
+            // single update. Looking up a new ticket by event would let a
+            // stale confirmation release a later, unreviewed submission.
+            try Task.checkCancellation()
+            try await ledger.reconcile(attempt, .confirmedAbsent)
             await ledger.close()
+        } catch ArchiveLedger.Failure.staleAttempt {
+            await ledger.close()
+            throw Failure.missingReview
         } catch {
             await ledger.close()
             throw error
@@ -210,7 +218,7 @@ public struct ArchiveWorker: Sendable {
                 let pending = try await ledger.pendingBySource()
                 for kind in ArchiveKind.allCases { report.pendingBySource[kind] = pending[kind.source] }
             }
-            report.review = try await ledger.awaitingReconciliation().map(\.event)
+            report.review = try await ledger.awaitingReconciliation()
         }
         return report
     }

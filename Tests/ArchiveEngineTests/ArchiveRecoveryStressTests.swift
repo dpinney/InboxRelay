@@ -66,7 +66,7 @@ private actor IntermittentMailbox: ArchiveDestination {
 final class ArchiveRecoveryStressTests: XCTestCase {
     private enum Violation: Error { case failed(seed: UInt64, step: String) }
 
-    private func exercise(_ seed: UInt64, jitter: UInt64) async throws -> Int {
+    private func exercise(_ seed: UInt64, jitter: UInt64, largePages: Bool = false) async throws -> Int {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var rng = ScenarioRNG(state: seed)
@@ -76,11 +76,11 @@ final class ArchiveRecoveryStressTests: XCTestCase {
             ($0, root.appendingPathComponent($0.rawValue + ".fixture"))
         }), since: epoch)
         let mailbox = IntermittentMailbox(seed: rng.next(), jitter: jitter)
-        let batch = Int.random(in: 2...11, using: &rng)
+        let batch = largePages ? 40 : Int.random(in: 2...11, using: &rng)
         var all: [ArchiveKind: [HistoryRecord]] = [:]
         var expected = Set<ArchiveEvent>()
         for kind in kinds {
-            let count = Int.random(in: 5...25, using: &rng)
+            let count = Int.random(in: largePages ? 129...257 : 5...25, using: &rng)
             for id in 0..<count {
                 let row = HistoryRecord(kind: kind, sourceID: String(id), conversationID: String(id % 3),
                     date: epoch.addingTimeInterval(Double(rng.next() % 1000)),
@@ -103,7 +103,18 @@ final class ArchiveRecoveryStressTests: XCTestCase {
                 if let duplicate = input[kind]?.first { input[kind]?.append(duplicate) }
             }
             let missing = pass < 3 ? kinds.randomElement(using: &rng) : nil
-            let width = Int.random(in: 1...8, using: &rng)
+            let width = largePages
+                ? [7, 8, 9, 39, 40, 41, 127, 128][pass % 8]
+                : Int.random(in: 1...8, using: &rng)
+            if largePages {
+                // Repeat one event within a page and one across its boundary.
+                for kind in kinds {
+                    guard var rows = input[kind], rows.count >= width else { continue }
+                    rows.insert(rows[0], at: 1)
+                    rows.insert(rows[width - 1], at: width)
+                    input[kind] = rows
+                }
+            }
             let snapshot = input
             let worker = ArchiveWorker(batchSize: batch) { kind, _, _, cursor, _ in
                 if kind == missing { throw CocoaError(.fileReadNoPermission) }
@@ -155,18 +166,23 @@ final class ArchiveRecoveryStressTests: XCTestCase {
         return deliveryCount
     }
 
+    func testReplayAcrossProductionBatchAndPageBoundaries() async throws {
+        _ = try await exercise(731, jitter: 0, largePages: true)
+    }
+
     func testRecoveryWithUnstableSyncAndAmbiguousWrites() async throws {
         let env = ProcessInfo.processInfo.environment
         let first = UInt64(env["RELAY_FIRST_SEED"] ?? "") ?? 1
         let seconds = min(UInt64(env["RELAY_STRESS_SECONDS"] ?? "") ?? 0, 43_200)
         let jitter = min(UInt64(env["RELAY_JITTER_MS"] ?? "") ?? 0, 1000)
+        let largePages = env["RELAY_STRESS_LARGE"] == "1"
         let start = ProcessInfo.processInfo.systemUptime
         var iterations: UInt64 = 0
         var events = 0
         var last = start
         repeat {
             try Task.checkCancellation()
-            events += try await exercise(first &+ iterations, jitter: jitter)
+            events += try await exercise(first &+ iterations, jitter: jitter, largePages: largePages)
             iterations += 1
             let now = ProcessInfo.processInfo.systemUptime
             if seconds > 0, now - last >= 60 {

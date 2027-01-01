@@ -218,7 +218,7 @@ final class ArchiveRecoveryTests: XCTestCase {
         XCTAssertNil(check.sources[.call])
         let repeatScan = try await history.run(selected, root: root, expectedAccount: "synthetic", destination: mailbox)
         XCTAssertEqual(repeatScan.imported, 0)
-        XCTAssertEqual(repeatScan.review, [interrupted])
+        XCTAssertEqual(repeatScan.review, [claim])
         XCTAssertEqual(repeatScan.totals, before)
         XCTAssertEqual(repeatScan.pendingBySource[.message]?.uncertain, 1)
         XCTAssertEqual(repeatScan.pendingBySource[.call]?.queued, 1)

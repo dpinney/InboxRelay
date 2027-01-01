@@ -45,13 +45,15 @@ private struct RelayProvider: AppIntentTimelineProvider {
         }
 
         let onlyReminders = context.family == .systemSmall && featured == .reminders
+        var inspection = RelayBridge.inspect()
         var failed = false
-        if !onlyReminders {
-            let prior = RelayBridge.snapshot()
-            let success = await MailWidgetRequests.shared.refresh(manual: false, cachedDate: prior.mailDate)
-            failed = !success
+        if !onlyReminders, let revision = inspection.revision {
+            let outcome = await MailWidgetRequests.shared.refresh(
+                manual: false, revision: revision, cachedDate: inspection.snapshot.mailDate)
+            inspection = RelayBridge.inspect()
+            failed = outcome.showsFailure(revision: inspection.revision, mailDate: inspection.snapshot.mailDate)
         }
-        let reading = RelayBridge.snapshot()
+        let reading = inspection.snapshot
         let now = Date()
         // Preserve the last good timestamps. Even if WidgetKit delays a new
         // fetch, the labels can switch to stale at the one-hour boundary.

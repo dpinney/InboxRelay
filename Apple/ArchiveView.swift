@@ -11,7 +11,7 @@ struct ArchiveView: View {
     @State private var token = ""
     @State private var starting = false
     @State private var disconnecting = false
-    @State private var reviewing: ArchiveEvent?
+    @State private var reviewing: ArchiveLedger.Attempt?
 
     var body: some View {
         ScrollView {
@@ -76,11 +76,12 @@ struct ArchiveView: View {
         }
         .alert("Have you verified this copy is missing?", isPresented: Binding(
             get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }
-        ), presenting: reviewing) { event in
+        ), presenting: reviewing) { attempt in
             Button("Cancel", role: .cancel) {}
-            Button("Retry missing copy", role: .destructive) { controller.retry(event) }
-        } message: { event in
-            Text("Search all Fastmail folders for \(event.messageID) and check the results first. A slow index can make an existing copy look missing. Retrying can create a duplicate.")
+            Button("Retry missing copy", role: .destructive) { controller.retry(attempt) }
+                .disabled(controller.busy || controller.report?.review.contains(attempt) != true)
+        } message: { attempt in
+            Text("Search all Fastmail folders for \(attempt.event.messageID) and check the results first. A slow index can make an existing copy look missing. Retrying can create a duplicate.")
         }
     }
 
@@ -129,10 +130,10 @@ struct ArchiveView: View {
                 }
                 if !result.review.isEmpty {
                     DisclosureGroup("Check unconfirmed copies") {
-                        ForEach(result.review, id: \.self) { event in
+                        ForEach(result.review, id: \.event) { attempt in
                             VStack(alignment: .leading) {
-                                Text(event.messageID).font(.caption.monospaced()).textSelection(.enabled)
-                                Button("I verified it’s missing…") { reviewing = event }.disabled(controller.busy)
+                                Text(attempt.event.messageID).font(.caption.monospaced()).textSelection(.enabled)
+                                Button("I verified it’s missing…") { reviewing = attempt }.disabled(controller.busy)
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                         }
                     }
