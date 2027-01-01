@@ -7,6 +7,7 @@ import Foundation
 public struct ArchiveScanPolicy: Sendable {
     private var lastPass: Date?
     public private(set) var lastFullPass: Date?
+    public private(set) var skippedOnFullPass: [ArchiveKind: Int] = [:]
     public private(set) var sweepDue: Date?
     private var fullPassRequired = true
     private static let day: TimeInterval = 86_400
@@ -39,6 +40,8 @@ public struct ArchiveScanPolicy: Sendable {
         lastPass = began
         if full {
             lastFullPass = began
+            // A later 24-hour scan cannot clear a gap outside its window.
+            skippedOnFullPass = result.sources.compactMapValues { $0.skipped > 0 ? $0.skipped : nil }
             if let due = sweepDue, due <= began { sweepDue = nil }
         }
         fullPassRequired = (result.totals?.queued ?? 0) > 0
@@ -59,27 +62,18 @@ public struct ArchiveVerification: Sendable {
     public var missing: [ArchiveEvent] { ArchiveKind.allCases.flatMap { sources[$0]?.notFound ?? [] } }
 
     public static func verify(_ plan: ArchivePlan, root: URL, expectedAccount: String,
-                              destination: any ArchiveDestination) async throws -> Self {
+                              destination: any ArchiveLookup) async throws -> Self {
         guard !expectedAccount.isEmpty, destination.accountID == expectedAccount else {
             throw ArchiveWorker.Failure.wrongAccount
         }
         guard !plan.inputs.isEmpty else { throw ArchiveWorker.Failure.invalidPlan }
         try Task.checkCancellation()
-        let ledger = try ArchiveLedger(directory: ArchiveWorker.directory(root: root, account: expectedAccount))
-        var selected: [ArchiveKind: [ArchiveEvent]] = [:]
-        do {
-            for kind in ArchiveKind.allCases where plan.inputs[kind] != nil {
-                selected[kind] = try await ledger.recentConfirmed(for: kind.source)
-            }
-            // Don't hold the exclusive lock for the duration of network calls.
-            await ledger.close()
-        } catch {
-            await ledger.close()
-            throw error
-        }
+        // Release the read snapshot before any network calls.
+        let directory = ArchiveWorker.directory(root: root, account: expectedAccount)
+        let selected = try ArchiveLedger.recentConfirmed(in: directory, for: Set(plan.inputs.keys.map(\.source)))
         var results: [ArchiveKind: Sample] = [:]
         for kind in ArchiveKind.allCases {
-            guard let events = selected[kind] else { continue }
+            guard let events = selected[kind.source] else { continue }
             var sample = Sample()
             for event in events {
                 try Task.checkCancellation()

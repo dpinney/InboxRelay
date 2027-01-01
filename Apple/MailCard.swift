@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import SwiftUI
+import WidgetKit
 
 /// An unlinked widget region would otherwise launch the host on tap.
 /// Remind Me and Flagged are readings, never mailbox shortcuts.
@@ -16,19 +17,20 @@ struct ReminderCountIntent: AppIntent {
 actor MailWidgetRequests {
     static let shared = MailWidgetRequests()
     private var running: Task<Bool, Never>?
-    private var lastResult: (end: Date, succeeded: Bool)?
+    private var lastResult: (start: Date, end: Date, succeeded: Bool)?
 
     func refresh(manual: Bool, cachedDate: Date? = nil) async -> Bool {
+        guard !Task.isCancelled else { return true }
         if let running { return await running.value }
         let now = Date()
-        // App and widget save to the same account-scoped cache.
+        // WidgetKit reloads the timeline after a button press, including on
+        // failure. A newer cache from the app supersedes an earlier failure.
+        if let lastResult, (0..<(manual ? 5.0 : 45.0)).contains(now.timeIntervalSince(lastResult.end)) {
+            if let cachedDate, cachedDate > lastResult.start { return true }
+            return lastResult.succeeded
+        }
         if !manual, let cachedDate, (-60..<45).contains(now.timeIntervalSince(cachedDate)) {
             return true
-        }
-        // WidgetKit reloads the timeline after a button press, including on
-        // failure. Do not immediately repeat that failed network request.
-        if let lastResult, (0..<(manual ? 5.0 : 45.0)).contains(now.timeIntervalSince(lastResult.end)) {
-            return lastResult.succeeded
         }
         let task = Task<Bool, Never> {
             do {
@@ -41,7 +43,7 @@ actor MailWidgetRequests {
         running = task
         let succeeded = await task.value
         running = nil
-        lastResult = (Date(), succeeded)
+        lastResult = (now, Date(), succeeded)
         return succeeded
     }
 }
@@ -119,31 +121,31 @@ enum MailCounter: String, AppEnum, Sendable {
 /// the display time so a stale badge doesn't require a network request.
 struct MailCard: View {
     enum Size { case compact, regular, expanded }
+    enum Presentation { case app, widget, gallery, render }
 
     let snapshot: MailSnapshot
     let now: Date
-    let widgetLinks: Bool
     let onSelect: ((MailboxRoute) -> Void)?
     let size: Size
     let featured: MailCounter
-    let showsRefresh: Bool
+    let presentation: Presentation
     let refreshFailed: Bool
 
     @Environment(\.colorScheme) private var scheme
 
-    init(snapshot: MailSnapshot, now: Date, widgetLinks: Bool = false,
+    init(snapshot: MailSnapshot, now: Date,
          onSelect: ((MailboxRoute) -> Void)? = nil, size: Size = .regular,
-         featured: MailCounter = .inbox, showsRefresh: Bool = false, refreshFailed: Bool = false) {
+         featured: MailCounter = .inbox, presentation: Presentation = .app, refreshFailed: Bool = false) {
         self.snapshot = snapshot
         self.now = now
-        self.widgetLinks = widgetLinks
         self.onSelect = onSelect
         self.size = size
         self.featured = featured
-        self.showsRefresh = showsRefresh
+        self.presentation = presentation
         self.refreshFailed = refreshFailed
     }
 
+    private var widgetLinks: Bool { presentation == .widget }
     private var dark: Bool { scheme == .dark }
     private var ink: Color {
         dark ? Color(white: 0.97) : Color(red: 0.07, green: 0.14, blue: 0.23)
@@ -169,7 +171,7 @@ struct MailCard: View {
     }
 
     var body: some View {
-        Group {
+        let content = Group {
             switch size {
             case .compact: compact
             case .regular: regular
@@ -180,19 +182,27 @@ struct MailCard: View {
         .foregroundStyle(ink)
         .padding(.horizontal, size == .expanded ? 18 : 14)
         .padding(.vertical, size == .expanded ? 15 : 11)
-        .background {
-            let paper = dark ? Color(red: 0.06, green: 0.10, blue: 0.16) : Color.white
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(LinearGradient(colors: [tint(featured).opacity(0.08), .clear],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .background(paper, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        // Let the system remove the entire surface in StandBy and tinted mode.
+        // An opaque white layer inside the foreground would obscure the counts.
+        if presentation == .widget || presentation == .gallery {
+            content.containerBackground(for: .widget) { surface }
+        } else {
+            content.background {
+                surface.clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
         }
+    }
+
+    private var surface: some View {
+        LinearGradient(colors: [tint(featured).opacity(0.08), .clear],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .background(dark ? Color(red: 0.06, green: 0.10, blue: 0.16) : Color.white)
     }
 
     private var compact: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
-                Image(systemName: featured.symbol).foregroundStyle(tint(featured)).accessibilityHidden(true)
+                Image(systemName: featured.symbol).foregroundStyle(tint(featured)).widgetAccentable().accessibilityHidden(true)
                 Text(featured.title).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
                 if featured != .reminders { refresh }
@@ -246,7 +256,7 @@ struct MailCard: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: "envelope.fill").foregroundStyle(blue).accessibilityHidden(true)
+            Image(systemName: "envelope.fill").foregroundStyle(blue).widgetAccentable().accessibilityHidden(true)
             Text("Mail")
             Spacer(minLength: 0)
             if size == .regular {
@@ -281,7 +291,7 @@ struct MailCard: View {
     }
 
     @ViewBuilder private var refresh: some View {
-        if showsRefresh {
+        if presentation != .app {
             let icon = Image(systemName: "arrow.clockwise")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(blue)
@@ -308,7 +318,7 @@ struct MailCard: View {
             VStack(spacing: 2) {
                 number(counter, points: 38)
                 HStack(spacing: 4) {
-                    Image(systemName: counter.symbol).foregroundStyle(tint(counter))
+                    Image(systemName: counter.symbol).foregroundStyle(tint(counter)).widgetAccentable()
                     Text(counter.title).minimumScaleFactor(0.7)
                 }
                 .font(.system(size: 12, weight: .medium))
@@ -323,6 +333,7 @@ struct MailCard: View {
             HStack(spacing: 10) {
                 Image(systemName: counter.symbol)
                     .foregroundStyle(tint(counter))
+                    .widgetAccentable()
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(counter.title)
@@ -401,6 +412,16 @@ struct MailCard: View {
             Spacer(minLength: 0)
             if size == .expanded || featured == .reminders || featured.columns.right == .reminders {
                 stamp(true)
+            } else if featured == .unread {
+                Text("Unread in Drafts + Inbox")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ink.opacity(0.69))
+                    .minimumScaleFactor(0.7)
+            } else if featured == .flagged && snapshot.flagged == nil {
+                Text("Check Flagged in app")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(amber)
+                    .minimumScaleFactor(0.7)
             }
         }
     }
@@ -411,7 +432,7 @@ struct MailCard: View {
         let stale = date.map { now.timeIntervalSince($0) >= 3600 } ?? false
         let partial = fromMac && snapshot.reminderPartial
         let failed = !fromMac && refreshFailed
-        let state = [failed ? "Retry" : nil, partial ? "Partial" : nil, stale ? "Stale" : nil]
+        let state = [failed ? "Failed" : nil, partial ? "Partial" : nil, stale ? "Stale" : nil]
             .compactMap { $0 }.joined(separator: " · ")
         let time = date.map {
             let today = Calendar.current.isDate($0, inSameDayAs: now)

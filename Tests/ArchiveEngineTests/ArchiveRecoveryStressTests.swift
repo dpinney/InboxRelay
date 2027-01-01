@@ -129,17 +129,16 @@ final class ArchiveRecoveryStressTests: XCTestCase {
 
         // Delete one known, recent copy per source. Neither a verification
         // nor a complete replay is allowed to silently restore those copies.
-        let ledger = try ArchiveLedger(directory: ArchiveWorker.directory(root: root, account: mailbox.accountID))
+        let directory = ArchiveWorker.directory(root: root, account: mailbox.accountID)
+        let samples = try ArchiveLedger.recentConfirmed(in: directory, for: [.call, .voicemail, .message])
         var removed = Set<ArchiveEvent>()
-        for kind in [ArchiveEvent.Source.call, .voicemail, .message] {
-            let sample = try await ledger.recentConfirmed(for: kind)
+        for sample in samples.values {
             if let event = sample.first {
                 removed.insert(event)
                 expected.remove(event)
                 await mailbox.remove(event)
             }
         }
-        await ledger.close()
         let verification = try await ArchiveVerification.verify(plan, root: root,
             expectedAccount: mailbox.accountID, destination: mailbox)
         guard removed.count == kinds.count, Set(verification.missing) == removed else {

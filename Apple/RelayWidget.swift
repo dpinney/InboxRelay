@@ -80,10 +80,9 @@ private struct RelayWidgetView: View {
     }
 
     var body: some View {
-        MailCard(snapshot: entry.snapshot, now: entry.date, widgetLinks: !entry.example,
-                 size: size, featured: entry.featured, showsRefresh: true, refreshFailed: entry.refreshFailed)
+        MailCard(snapshot: entry.snapshot, now: entry.date, size: size, featured: entry.featured,
+                 presentation: entry.example ? .gallery : .widget, refreshFailed: entry.refreshFailed)
             .widgetURL(size == .compact && !entry.example ? entry.featured.route?.widgetURL : nil)
-            .containerBackground(for: .widget) { Color.clear }
     }
 }
 

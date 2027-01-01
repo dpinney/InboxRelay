@@ -470,6 +470,10 @@ private struct RelayHome: View {
             if case .unavailable(let issue) = state.setup.access {
                 warning(issue.rawValue)
                 Button("Check again") { Task { await state.checkNow() } }.disabled(state.busy)
+                if issue == .unreadable {
+                    Button("Remove unreadable connection…", role: .destructive) { removing = true }
+                        .disabled(state.busy)
+                }
             } else if !state.setup.connected || replacing {
                 tokenForm
             } else {
@@ -486,6 +490,10 @@ private struct RelayHome: View {
                 Label("Open Fastmail settings", systemImage: "arrow.up.right.square")
             }
             Text("Choose Manage API tokens → New API token. Select JMAP, Read-only access and Email. Paste the generated token below.")
+            if replacing && state.countsFlagged {
+                Text("After replacing the token, turn on flagged counts again if needed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             SecureField("Fastmail token", text: $credential)
                 .textFieldStyle(.roundedBorder)
                 .privacySensitive()

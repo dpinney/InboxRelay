@@ -104,6 +104,48 @@ final class ArchiveRecoveryTests: XCTestCase {
         XCTAssertEqual(policy.begin(plan, at: now.addingTimeInterval(250 + 86_400)), plan)
     }
 
+    func testShorterWindowCannotMaskSkippedHistoricalRows() async throws {
+        var policy = ArchiveScanPolicy()
+        let gap = try await ArchiveWorker { _, _, _, _, _ in
+            HistoryPage(records: [], next: nil, skipped: 2)
+        }.preview(plan)
+        policy.finish(gap, began: now, full: true)
+        let short = policy.begin(plan, at: now.addingTimeInterval(120))
+        XCTAssertGreaterThan(short.since, start)
+        let clean = try await worker([]).preview(short)
+        policy.finish(clean, began: now.addingTimeInterval(120), full: false)
+        XCTAssertEqual(policy.skippedOnFullPass, [.message: 2])
+        policy.finish(clean, began: now.addingTimeInterval(240), full: true)
+        XCTAssertTrue(policy.skippedOnFullPass.isEmpty)
+    }
+
+    func testVerificationDoesNotCreateALedgerOrChangeAnInterruptedClaim() async throws {
+        let root = temporary(), mailbox = RecoveryMailbox()
+        do {
+            _ = try await ArchiveVerification.verify(plan, root: root, expectedAccount: "synthetic", destination: mailbox)
+            XCTFail("Verification cannot replace a missing ledger with an empty one")
+        } catch ArchiveLedger.Failure.invalidDirectory {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        let directory = ArchiveWorker.directory(root: root, account: "synthetic")
+        let ledger = try ArchiveLedger(directory: directory)
+        let interrupted = ArchiveEvent(source: .message, id: UUID())
+        try await ledger.enqueue(interrupted)
+        let claim = try await ledger.claim(interrupted)
+        await ledger.close()
+        let file = directory.appendingPathComponent("archive-ledger.sqlite3")
+        let before = try Data(contentsOf: file)
+        let check = try await ArchiveVerification.verify(plan, root: root, expectedAccount: "synthetic",
+                                                         destination: mailbox)
+        XCTAssertEqual(check.sources[.message]?.checked, 0)
+        let queries = await mailbox.searches
+        XCTAssertTrue(queries.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        let writer = try ArchiveLedger(directory: directory)
+        let held = try await writer.awaitingReconciliation()
+        XCTAssertEqual(held, [claim])
+        await writer.close()
+    }
+
     func testVerificationChecksOnlyRecentConfirmedIDsAndDoesNotRestoreDeletedMail() async throws {
         let root = temporary(), mailbox = RecoveryMailbox()
         let selected = ArchivePlan(inputs: [.message: store, .call: store], since: start)

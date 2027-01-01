@@ -129,7 +129,7 @@ struct ArchiveView: View {
                 Button(controller.verifying ? "Verifying…" : "Verify recent copies") { controller.verifyRecent() }
                     .disabled(controller.busy || controller.report?.totals?.archived == 0 || controller.report == nil)
             }
-            Text("Check now scans from the start date. Verify searches all Fastmail folders for the last five confirmed IDs in ledger order per selected source, across runs. It never restores mail.")
+            Text("Check now scans from the start date. Verify searches all Fastmail folders for up to five confirmed IDs per selected source, newest logged first. It never restores mail.")
                 .font(.caption).foregroundStyle(.secondary)
             if let result = controller.verification {
                 verification(result)
@@ -195,8 +195,11 @@ struct ArchiveView: View {
             Label(controller.enabled ? "Latest scan" : "Choose synced history", systemImage: "internaldrive").font(.headline)
             if controller.enabled {
                 if let last = controller.lastRun, let from = controller.scannedFrom, let result = controller.report {
-                    Text("\(from.formatted()) – \(last.formatted()) · \(result.imported) imported · \(result.matched) matched")
+                    Text("Checked \(last.formatted()) from \(from.formatted()) · \(result.imported) imported · \(result.matched) matched")
                         .font(.callout).foregroundStyle(.secondary)
+                }
+                if let full = controller.schedule.lastFullPass, controller.scannedFrom != controller.since {
+                    Text("Last full scan started \(full.formatted())").font(.caption).foregroundStyle(.secondary)
                 }
                 if let due = controller.schedule.sweepDue {
                     Text("After wake, InboxRelay scans the full date range again on the first check after \(due.formatted()).")
@@ -269,6 +272,8 @@ struct ArchiveView: View {
                 }
                 if stats.skipped > 0 {
                     Text("\(stats.skipped) skipped. Check the originals on this Mac.").foregroundStyle(.orange)
+                } else if controller.enabled, let count = controller.schedule.skippedOnFullPass[kind] {
+                    Text("\(count) skipped on the last full scan. Use Check now to rescan.").foregroundStyle(.orange)
                 }
             } else if result.destinationFailed {
                 Text("Not scanned. Fastmail check failed.").foregroundStyle(.orange)

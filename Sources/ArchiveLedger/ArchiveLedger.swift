@@ -57,12 +57,17 @@ public actor ArchiveLedger {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
         )
+        store = try LedgerStore(path: Self.path(in: directory))
+    }
+
+    private static func path(in directory: URL) throws -> String {
+        guard directory.isFileURL else { throw Failure.invalidDirectory }
         // macOS temporary directories may use /var as an alias for /private/var.
         // Resolve the selected directory while refusing symlinks at the database file.
         guard let resolved = realpath(directory.path, nil) else { throw Failure.invalidDirectory }
         defer { free(resolved) }
         // Foundation can standardize /private/var back to the /var symlink.
-        store = try LedgerStore(path: String(cString: resolved) + "/archive-ledger.sqlite3")
+        return String(cString: resolved) + "/archive-ledger.sqlite3"
     }
 
     public func close() { store.close() }
@@ -139,9 +144,17 @@ public actor ArchiveLedger {
     public func pendingBySource() throws -> [ArchiveEvent.Source: Pending] { try store.pendingBySource() }
 
     /// Bounded diagnostic sample, in reverse ledger order, not message-date
-    /// order. Queued and interrupted attempts are never evidence of delivery.
-    public func recentConfirmed(for source: ArchiveEvent.Source) throws -> [ArchiveEvent] {
-        try store.recentConfirmed(for: source)
+    /// order. Open an existing ledger read-only, without creating an empty
+    /// replacement or running crash recovery on a pending submission.
+    public static func recentConfirmed(in directory: URL, for sources: Set<ArchiveEvent.Source>) throws
+        -> [ArchiveEvent.Source: [ArchiveEvent]] {
+        let reader = try LedgerStore(path: path(in: directory), inspectOnly: true)
+        defer { reader.close() }
+        var events: [ArchiveEvent.Source: [ArchiveEvent]] = [:]
+        for source in sources {
+            events[source] = try reader.recentConfirmed(for: source)
+        }
+        return events
     }
 
     private func transition(_ claim: Attempt, from: String, to: String) throws {
@@ -163,13 +176,23 @@ private final class LedgerStore {
     // the SQL programs during a rescan, never their bindings or results.
     private var lookups: [String: OpaquePointer] = [:]
 
-    init(path: String) throws {
+    init(path: String, inspectOnly: Bool = false) throws {
         var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
+        let mode = inspectOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
+        let flags = mode | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
         let status = sqlite3_open_v2(path, &db, flags, nil)
         guard status == SQLITE_OK, let db else {
             sqlite3_close_v2(db)
             throw Failure.sqlite(status)
+        }
+        if inspectOnly {
+            let result = sqlite3_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;", nil, nil, nil)
+            guard result == SQLITE_OK, sqlite3_db_readonly(db, "main") == 1 else {
+                sqlite3_close_v2(db)
+                throw Failure.invalidDirectory
+            }
+            connection = db
+            return
         }
         // Hold the exclusive lock between commits. A second process must fail
         // before crash recovery can touch another worker's pending write.

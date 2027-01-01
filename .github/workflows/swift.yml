@@ -20,6 +20,12 @@ jobs:
         run: swift test
       - name: Check signing gates, secret packaging and download validation
         run: python3 -B -m unittest discover -s Tools/Signing -p 'test_*.py'
+      - name: Verify updates from older caches and late widget responses offline
+        run: |
+          xcrun swiftc -parse-as-library -target arm64-apple-macosx14.0 -DINBOXRELAY_STANDALONE \
+            Sources/MailCore/MailSnapshot.swift Apple/Bridge.swift Tools/CheckBridge.swift \
+            -o "$RUNNER_TEMP/check-bridge"
+          "$RUNNER_TEMP/check-bridge"
       - name: Validate per-target signing settings and encrypted artifact round trip
         run: python3 Tools/Signing/personal.py test
       - name: Render the actual SwiftUI card with sample counts

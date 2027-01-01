@@ -31,6 +31,16 @@ final class SetupChecksTests: XCTestCase {
         XCTAssertNil(setup.tokenIssue)
     }
 
+    func testUnreadableRecordRequiresExplicitRemovalBeforeSetup() {
+        var setup = MailSetup()
+        setup.inspect(mailDate: nil) { throw MailFailure(message: "Unable to read the saved Keychain item.") }
+        XCTAssertEqual(setup.access, .unavailable(.unreadable))
+        XCTAssertFalse(setup.canEnterToken)
+        setup.inspect(mailDate: nil) { false }
+        XCTAssertEqual(setup.access, .absent)
+        XCTAssertTrue(setup.canEnterToken)
+    }
+
     func testReplacementFailureDoesNotBreakSavedToken() {
         var setup = MailSetup()
         setup.inspect(mailDate: sample) { true }

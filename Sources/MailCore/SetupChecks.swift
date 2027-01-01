@@ -14,6 +14,7 @@ struct MailSetup: Equatable, Sendable {
         case rateLimit = "Fastmail is limiting requests. Wait a few minutes before checking again."
         case unlock = "Unlock this device and check again to access Keychain."
         case storage = "Couldn’t access saved settings. Reopen InboxRelay and check again."
+        case unreadable = "The saved connection is unreadable. Check again or remove it before reconnecting."
         case mailboxes = "Check that your primary Fastmail account has Inbox and Drafts folders."
         case changed = "The counts changed during the check. Try again shortly."
         case network = "Couldn’t reach Fastmail. Check your network and try again."
@@ -30,6 +31,7 @@ struct MailSetup: Equatable, Sendable {
             case "Fastmail rate limit": self = .rateLimit
             case "Offline": self = .offline
             case "Unlock the device to access Keychain.": self = .unlock
+            case "Unable to read the saved Keychain item.": self = .unreadable
             case let text where text.hasSuffix(" timeout"): self = .timeout
             case let text where [" DNS", " TLS", " network", " blocked"].contains(where: text.hasSuffix):
                 self = .network

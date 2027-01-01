@@ -98,8 +98,11 @@ public struct ArchiveItem: Sendable {
     }
 }
 
-public protocol ArchiveDestination: Sendable {
+public protocol ArchiveLookup: Sendable {
     var accountID: String { get }
     func contains(_ event: ArchiveEvent) async throws -> Bool
+}
+
+public protocol ArchiveDestination: ArchiveLookup {
     func store(_ item: ArchiveItem) async -> ArchiveLedger.Outcome
 }

@@ -38,18 +38,18 @@ struct RenderCard {
         let widgets = HStack(spacing: 20) {
             VStack(spacing: 16) {
                 HStack(spacing: 16) {
-                    MailCard(snapshot: sample, now: time, size: .compact, featured: .unread, showsRefresh: true)
+                    MailCard(snapshot: sample, now: time, size: .compact, featured: .unread, presentation: .render)
                         .frame(width: 164, height: 164)
                         .environment(\.colorScheme, .light)
-                    MailCard(snapshot: partial, now: time, size: .compact, featured: .reminders, showsRefresh: true)
+                    MailCard(snapshot: partial, now: time, size: .compact, featured: .reminders, presentation: .render)
                         .frame(width: 164, height: 164)
                         .environment(\.colorScheme, .dark)
                 }
-                MailCard(snapshot: complete, now: time, showsRefresh: true)
+                MailCard(snapshot: complete, now: time, presentation: .render)
                     .frame(width: 344, height: 164)
                     .environment(\.colorScheme, .light)
             }
-            MailCard(snapshot: complete, now: time, size: .expanded, featured: .flagged, showsRefresh: true)
+            MailCard(snapshot: complete, now: time, size: .expanded, featured: .flagged, presentation: .render)
                 .frame(width: 344, height: 344)
                 .environment(\.colorScheme, .dark)
         }

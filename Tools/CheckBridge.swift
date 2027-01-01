@@ -1,0 +1,105 @@
+// Link only against the standalone, memory-only vault. This test never uses
+// real credentials, Keychain, iCloud or a network client.
+#if !INBOXRELAY_STANDALONE
+#error("Bridge checks require an in-memory vault")
+#endif
+
+import Foundation
+
+struct MailFailure: Error {
+    let message: String
+}
+
+private enum TestFailure: Error { case badCredential, noRequest, assertion(String) }
+
+/// Intentionally hold an old refresh while the host changes the connection.
+private actor Mailbox {
+    private var hold = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func suspendNext() { hold = true }
+
+    func waitForRequest() async throws {
+        for _ in 0..<500 {
+            if waiter != nil { return }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        throw TestFailure.noRequest
+    }
+
+    func resume() {
+        waiter?.resume()
+        waiter = nil
+    }
+
+    func fetch(_ token: String, _ flags: Bool) async throws -> Counts {
+        guard let total = Int(token) else { throw TestFailure.badCredential }
+        if hold {
+            hold = false
+            await withCheckedContinuation { waiter = $0 }
+        }
+        // A delayed response has a *newer* timestamp. It must still lose.
+        return Counts(inbox: total, drafts: 1, unread: 1, asOf: Date(), flagged: flags ? 11 : nil)
+    }
+}
+
+enum Fastmail {
+    fileprivate static let fake = Mailbox()
+    static func fetch(token: String, includeFlagged: Bool = false) async throws -> Counts {
+        try await fake.fetch(token, includeFlagged)
+    }
+}
+
+@main
+struct CheckBridge {
+    private struct PreviousConnection: Codable {
+        let revision: UUID
+        let token: String
+        let initial: Counts
+    }
+
+    static func require(_ ok: Bool, _ label: String) throws {
+        if !ok { throw TestFailure.assertion(label) }
+    }
+
+    static func race(_ change: () async throws -> Void) async throws -> MailSnapshot {
+        await Fastmail.fake.suspendNext()
+        let old = Task { try await RelayBridge.refresh() }
+        try await Fastmail.fake.waitForRequest()
+        try await change()
+        await Fastmail.fake.resume()
+        return try await old.value
+    }
+
+    static func main() async throws {
+        let old = PreviousConnection(revision: UUID(), token: "19",
+            initial: Counts(inbox: 18, drafts: 1, unread: 0, asOf: Date().addingTimeInterval(-60)))
+        try SharedVault.write(old, "connection")
+        try require(try RelayBridge.hasConnection(), "lost saved connection")
+        try require(RelayBridge.snapshot().inbox == 18 && !RelayBridge.flaggedEnabled(), "old preferences")
+        _ = try await RelayBridge.refresh()
+        try require(RelayBridge.snapshot().inbox == 19, "cache update")
+        try RelayBridge.setFlaggedEnabled(true)
+        try require(RelayBridge.snapshot().inbox == 19 && RelayBridge.snapshot().flagged == nil, "opt in")
+        _ = try await RelayBridge.refresh()
+        try require(RelayBridge.snapshot().flagged == 11, "count load")
+
+        let disabled = try await race { try RelayBridge.setFlaggedEnabled(false) }
+        try require(!RelayBridge.flaggedEnabled() && disabled.flagged == nil, "late count after opt out")
+        try RelayBridge.setFlaggedEnabled(true)
+        let changed = try await race { _ = try await RelayBridge.connect(token: "31") }
+        try require(changed.inbox == 31 && !RelayBridge.flaggedEnabled(), "account replacement")
+        do {
+            _ = try await RelayBridge.connect(token: "invalid")
+            throw TestFailure.assertion("bad replacement accepted")
+        } catch TestFailure.badCredential {}
+        try require(RelayBridge.snapshot().inbox == 31, "good token lost")
+
+        try RelayBridge.publish(ReminderSummary(count: 7, asOf: Date(), partial: false), sync: false)
+        let cleared = try await race { try RelayBridge.disconnect() }
+        try require(cleared.inbox == nil && cleared.flagged == nil, "old refresh restored connection")
+        try require(cleared.reminderCount == 7, "disconnect dropped independent reminders")
+        try require(try !RelayBridge.hasConnection(), "credential survived disconnect")
+        print("Bridge checks passed for upgrade, opt-in, replacement, delayed responses and disconnect.")
+    }
+}

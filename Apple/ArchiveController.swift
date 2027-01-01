@@ -97,7 +97,8 @@ final class ArchiveController: ObservableObject {
     var menuSummary: String {
         if verifying { return "Verifying recent copies…" }
         if busy { return "Checking archive…" }
-        if verification?.missing.isEmpty == false || report?.needsAttention == true { return "Archive needs attention" }
+        if verification?.missing.isEmpty == false || report?.needsAttention == true ||
+            !schedule.skippedOnFullPass.isEmpty { return "Archive needs attention" }
         if report?.sources.values.contains(where: { $0.limited }) == true { return "Catching up…" }
         if note != nil || report == nil { return "Archive needs attention" }
         return "Archived · \(report?.totals?.archived ?? 0) copies"
@@ -360,7 +361,8 @@ final class ArchiveController: ObservableObject {
             var check: RelayCheckIn.State = .needsAttention
             defer {
                 if enabled && !Task.isCancelled {
-                    publish(verification?.missing.isEmpty == false ? .needsAttention : check)
+                    let warning = verification?.missing.isEmpty == false || !schedule.skippedOnFullPass.isEmpty
+                    publish(warning ? .needsAttention : check)
                 }
             }
             let destination = try await FastmailArchive.connect(token: writer.token,
@@ -384,7 +386,7 @@ final class ArchiveController: ObservableObject {
                 note = "Catching up. The next batch runs automatically."
             } else if let queued = result.totals?.queued, queued > 0 {
                 note = "\(queued) still queued. Check source availability and the selected date range."
-            } else if result.sources.values.contains(where: { $0.skipped > 0 }) {
+            } else if result.sources.values.contains(where: { $0.skipped > 0 }) || !schedule.skippedOnFullPass.isEmpty {
                 note = "Some records could not be read. Check the selected sources."
             } else if result.complete {
                 check = .checked
@@ -399,6 +401,7 @@ final class ArchiveController: ObservableObject {
             defer { verifying = false }
             try Task.checkCancellation()
             let destination = try await FastmailArchive.connect(token: writer.token)
+            try Task.checkCancellation()
             let result = try await ArchiveVerification.verify(plan, root: Self.root,
                                                               expectedAccount: writer.account,
                                                               destination: destination)

@@ -43,6 +43,12 @@ Each new copy goes directly into Fastmail’s **Archive** with the **read** flag
 
 InboxRelay uses [JMAP Email/import](https://www.rfc-editor.org/rfc/rfc8621.html#section-4.8). The message uses non-deliverable addresses under `inboxrelay.invalid`. **Reply in Messages.** Replying to the archived email cannot send an SMS. The app never submits outgoing email, sends texts, records calls or modifies the original databases.
 
+## Check the archive after a gap
+
+1. Open **Archive** on the Mac. Check each source separately. Compare its newest observed event with Messages or Phone. A completed scan only covers history available to this Mac. A short follow-up scan can miss older changes, so the app retains warnings about skipped rows from the last full pass.
+2. **Check now** scans back to the selected start time. This is a live check and can import new copies. When the Mac wakes, the app requests a check immediately. It requests a second scan of the selected range on the first check at least ten minutes later to catch delayed sync. If a pass is interrupted or reaches a batch limit, let the next check finish before drawing conclusions.
+3. **Verify recent copies** is a read-only spot check. For each selected source, the app searches all Fastmail folders for up to five confirmed Message-IDs, newest in ledger order first. This sample can include earlier runs. It cannot find events that never reached the Mac. A mismatch can mean a deleted copy, delayed indexing or a gap. Check the listed IDs before deciding what to do. Verification never restores a message or changes its read state.
+
 ## Reliability and recovery
 
 - Each record has a deterministic, account-scoped Message-ID. An exclusive SQLite ledger in `~/Library/Application Support/InboxRelay/Archive` stores opaque IDs and delivery state. It contains no message bodies or contact names. Keep that directory local. The selected paths and credential live in a Mac-only Keychain group.
@@ -52,3 +58,9 @@ InboxRelay uses [JMAP Email/import](https://www.rfc-editor.org/rfc/rfc8621.html#
 - Confirmed totals include previously matched copies. Queued totals count discovered work, excluding any unscanned rows. A confirmed item deleted from Fastmail stays confirmed locally. A fresh Mac can only detect copies already indexed by Fastmail. Remote exactly-once delivery is not guaranteed.
 
 The readers depend on undocumented Apple storage formats. Changes to schemas, synchronization, retention and permissions can create gaps. Use synthetic examples for reports. Never attach your databases, logs containing private information, tokens or provisioning profiles to a public issue.
+
+## Reproduce the recovery test
+
+Run `swift test --filter ArchiveRecoveryStressTests` for three short, deterministic cases. For longer runs, set `RELAY_STRESS_SECONDS` to the run length, `RELAY_FIRST_SEED` to the first scenario and `RELAY_JITTER_MS` to the maximum simulated network delay per operation. For example, `RELAY_FIRST_SEED=1000 RELAY_STRESS_SECONDS=120 RELAY_JITTER_MS=12 swift test -c release --filter ArchiveRecoveryStressTests`.
+
+Each case creates a temporary SQLite ledger and a synthetic mailbox. It varies page sizes, repeated events, missing sources, outages, lost acknowledgements and delayed indexing. It then deletes one confirmed record per source and checks that verification reports each gap and a replay leaves the deletions alone.
